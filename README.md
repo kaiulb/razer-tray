@@ -111,5 +111,3 @@ razerctl raw mouse 02 07 80 00     any command, hex
 
 Other Razer devices that speak the same protocol should work after adding their PID to
 `rz_models[]` in [`src/razer.c`](src/razer.c). Protocol details: [docs/PROTOCOL.md](docs/PROTOCOL.md).
-
-<sub>Not affiliated with Razer or NVIDIA. The tool writes settings to your devices; use at your own risk.</sub>
