@@ -9,11 +9,12 @@ LIBS="-lhid -lsetupapi"
 mkdir -p bin/tools
 
 $CC $CFLAGS -municode -mwindows -o bin/razer-tray.exe \
-    src/razer-tray.c src/razer.c src/games.c src/nvdrs.c $LIBS -lgdi32 -lshell32 -luser32 -ladvapi32
+    src/razer-tray.c src/razer.c src/games.c src/nvdrs.c src/icon.c $LIBS -lgdi32 -lshell32 -luser32 -ladvapi32
 $CC $CFLAGS -o bin/razerctl.exe src/razerctl.c src/razer.c src/games.c src/nvdrs.c $LIBS
 
 $CC $CFLAGS -o bin/tools/nvdrs-dump.exe tools/nvdrs-dump.c src/nvdrs.c
 $CC $CFLAGS -Wno-pedantic -o bin/tools/nvdrs-settings.exe tools/nvdrs-settings.c
 $CC $CFLAGS -municode -mwindows -o bin/tools/fakegame.exe tools/fakegame.c
+$CC $CFLAGS -o bin/tools/iconpreview.exe tools/iconpreview.c src/icon.c -lgdi32
 
 ls -la bin/*.exe

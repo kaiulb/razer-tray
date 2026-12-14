@@ -15,6 +15,7 @@
 #include <stdarg.h>
 #include "razer.h"
 #include "games.h"
+#include "icon.h"
 
 #define APP_TITLE   L"Razer Tray"
 #define RUN_VALUE   L"RazerTray"
@@ -39,6 +40,7 @@ static struct {
     volatile LONG boost, white, bright_pct;
     int interval_s, low_pct, scan_s;
     int icon_text;                             /* icon text: 1 mouse rate, 2 keyboard rate, 0 battery % */
+    int icon_bar;                              /* battery level bar under the text */
     WCHAR games_add[1024], games_ignore[1024], games_paths[1024];
 } cfg;
 
@@ -113,6 +115,7 @@ static void cfg_load(void)
     cfg.low_pct       = ini_int(L"low_battery_pct", 15);
     cfg.scan_s        = ini_int(L"game_scan_s", 3);
     cfg.icon_text     = ini_int(L"icon_text", ICON_TEXT_MOUSE);
+    cfg.icon_bar      = ini_int(L"icon_battery_bar", 1);
     GetPrivateProfileStringW(L"games", L"add", L"", cfg.games_add, 1024, g_ini);
     GetPrivateProfileStringW(L"games", L"ignore", L"", cfg.games_ignore, 1024, g_ini);
     GetPrivateProfileStringW(L"games", L"paths", L"", cfg.games_paths, 1024, g_ini);
@@ -134,6 +137,7 @@ static void cfg_save(void)
     ini_put(L"low_battery_pct", cfg.low_pct);
     ini_put(L"game_scan_s", cfg.scan_s);
     ini_put(L"icon_text", cfg.icon_text);
+    ini_put(L"icon_battery_bar", cfg.icon_bar);
     WritePrivateProfileStringW(L"games", L"add", cfg.games_add, g_ini);
     WritePrivateProfileStringW(L"games", L"ignore", cfg.games_ignore, g_ini);
     WritePrivateProfileStringW(L"games", L"paths", cfg.games_paths, g_ini);
@@ -291,7 +295,6 @@ static void game_tick(void)
 
 /* ---------------------------------------------------------------- icon */
 
-static HICON badge_icon(const WCHAR *txt, COLORREF bg, COLORREF fg);
 
 /* rate shown in the icon: the configured device, or the other one if it is missing */
 static int icon_rate_hz(const snap_t *s)
@@ -323,54 +326,9 @@ static HICON make_icon(const snap_t *s)
         else if (hz >= 1000)      swprintf(txt, 8, L"%dk", hz / 1000);
         else                      swprintf(txt, 8, L"%d", hz);
     }
-    return badge_icon(txt, bg, fg);
-}
-
-/* rounded square in bg with the largest bold text that fits */
-static HICON badge_icon(const WCHAR *txt, COLORREF bg, COLORREF fg)
-{
-    int sz = GetSystemMetrics(SM_CXSMICON);
-    HDC screen = GetDC(NULL), dc = CreateCompatibleDC(screen);
-    BITMAPINFO bi = { .bmiHeader = { sizeof(BITMAPINFOHEADER), sz, -sz, 1, 32, BI_RGB, 0, 0, 0, 0, 0 } };
-    DWORD *px;
-    HBITMAP color = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
-    HBITMAP mask = CreateBitmap(sz, sz, 1, 1, NULL);
-    HGDIOBJ oldbmp = SelectObject(dc, color);
-    memset(px, 0, (size_t)sz * sz * 4);
-
-    HBRUSH br = CreateSolidBrush(bg);
-    HGDIOBJ oldbr = SelectObject(dc, br), oldpen = SelectObject(dc, GetStockObject(NULL_PEN));
-    int rad = sz / 4;
-    RoundRect(dc, 0, 0, sz + 1, sz + 1, rad, rad);
-
-    HFONT font = NULL;                           /* largest bold font whose text fits */
-    SIZE ext;
-    for (int h = sz; h > 5; h--) {
-        if (font) DeleteObject(font);
-        font = CreateFontW(-h, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
-        SelectObject(dc, font);
-        GetTextExtentPoint32W(dc, txt, (int)wcslen(txt), &ext);
-        if (ext.cx <= sz && h <= sz * 85 / 100) break;
-    }
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, fg);
-    RECT rc = { 0, 0, sz, sz };
-    DrawTextW(dc, txt, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    GdiFlush();
-    for (int i = 0; i < sz * sz; i++) if (px[i] & 0xFFFFFF) px[i] |= 0xFF000000;   /* painted = opaque */
-
-    SelectObject(dc, oldbr);
-    SelectObject(dc, oldpen);
-    SelectObject(dc, oldbmp);
-    DeleteObject(br);
-    DeleteObject(font);
-    ICONINFO ii = { TRUE, 0, 0, mask, color };
-    HICON ic = CreateIconIndirect(&ii);
-    DeleteObject(color);
-    DeleteObject(mask);
-    DeleteDC(dc);
-    ReleaseDC(NULL, screen);
-    return ic;
+    /* level bar = last known mouse battery (also while asleep); hidden without a mouse */
+    icon_spec spec = { txt, bg, fg, (cfg.icon_bar && s->have_mouse && s->batt >= 0) ? s->batt : -1 };
+    return icon_render(&spec, GetSystemMetrics(SM_CXSMICON));
 }
 
 static const WCHAR *charge_text(int c)
