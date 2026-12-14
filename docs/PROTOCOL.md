@@ -1,0 +1,100 @@
+# Razer HID protocol notes
+
+Command bytes and names come from the device command tables of **Razer Synapse 4.0.896** (Windows,
+December 2026) for the Viper V3 Pro and the Huntsman V2 TKL. Verified against the real devices with
+`razerctl`.
+
+Synapse product ids are the decimal USB PIDs: `192` = `1532:00C0` Viper V3 Pro wired,
+`193` = `1532:00C1` Viper V3 Pro via HyperSpeed dongle, `619` = `1532:026B` Huntsman V2 TKL.
+
+## Transport
+
+```mermaid
+sequenceDiagram
+    participant App as razer-tray
+    participant Dev as device (control collection)
+    App->>Dev: HidD_SetFeature(report id 0 + 90 bytes, status 0, tid n)
+    loop until status != busy (4 ms wired / 20 ms wireless)
+        App->>Dev: HidD_GetFeature(91 bytes)
+        Dev-->>App: status · tid n · class/id · data
+    end
+```
+
+- Feature report, report id 0, 90-byte payload → 91-byte buffer.
+- Control collection = the HID collection with `FeatureReportByteLength == 91`:
+  Viper V3 Pro on `MI_00` (mouse collection), Huntsman V2 TKL on `MI_03` (consumer control).
+  Keyboard and mouse collections are held exclusively by Windows; open them with access `0`,
+  feature reports still work.
+- Skip `RZVIRTUAL` collections (Razer's virtual bus driver).
+- Works with or without Razer's kernel drivers installed.
+
+## Report layout
+
+| byte | meaning |
+|---|---|
+| 0 | status: `0` new · `1` busy · `2` ok · `3` failed · `4` timeout (dongle cannot reach the mouse) · `5` not supported |
+| 1 | transaction id; Synapse cycles `0…30` and expects the echo |
+| 2–4 | `0` (remaining packets, protocol type) |
+| 5 | data size |
+| 6, 7 | command class, command id (bit 7 of the id = get) |
+| 8–87 | arguments |
+| 88 | XOR of bytes 2…87 |
+
+## Commands
+
+| what | size class id | arguments → response |
+|---|---|---|
+| Get / Set Device Mode | `02 00 84` / `02 00 04` | → `[mode, 0]` · set `[mode, 0]` · `0` normal, `3` driver (Synapse) |
+| Get Firmware Version | `02 00 81` | → `[major, minor]` |
+| Get USB High Speed Polling Period | `02 00 C0` | `[slot]` → `[slot, code]` |
+| Set USB High Speed Polling Period | `02 00 40` | `[slot, code]` · `01`=8000 `02`=4000 `04`=2000 `08`=1000 `10`=500 `20`=250 `40`=125 Hz |
+| Get Battery Level | `02 07 80` | `[0]` → `[0, level]` · percent = ⌊level / 255 × 100⌋ |
+| Get Device Charging Status | `02 07 84` | `[0]` → `[0, state]` · `0` none/full `1` charging `4` fast `5` full-charging `6` limit |
+| Get Chroma Effect | `50 0F 82` | `[1, region]` → `[profile, region, effect, flags, rate, nColors, r, g, b …]` |
+| Set Chroma Effect | `09 0F 02` | `[1, region, effect, 0, 0, 1, r, g, b]` · effect `0` off `1` static `3` spectrum |
+| Get / Set Chroma Brightness | `03 0F 84` / `03 0F 04` | `[1, region (, 0…255)]` |
+| Get Chroma Region ID List | `50 0F 80` | keyboard → `05 19 03 06 16 …` · mouse: not supported |
+
+Regions: `0` all, `5` backlight. The Viper V3 Pro answers *not supported* to every lighting command
+(it has no LEDs).
+
+## Polling slots
+
+```mermaid
+flowchart LR
+    S1["slot 1 · stored (flash)<br/>Synapse writes here"] -- "write also sets" --> L
+    S0["slot 0 · live"] --> L(("current<br/>rate"))
+    R["replug / power cycle"] -. "live ← stored" .-> L
+```
+
+- **Slot 1** is persistent. Synapse always uses it, including its "in-game polling rate" feature,
+  so every game start/stop is a flash write.
+- **Slot 0** changes only the current rate. razer-tray uses it for in-game rates: no flash wear, and a
+  crash or replug falls back to the stored desktop rate.
+
+## Game list from the NVIDIA driver
+
+The driver's application profile database (`%ProgramData%\NVIDIA Corporation\Drs\nvdrsdb0.bin`,
+the list behind "Manage 3D settings → Program settings") is read through NVAPI, resolved at runtime
+via `nvapi_QueryInterface`:
+
+| function | id |
+|---|---|
+| `NvAPI_Initialize` | `0x0150E828` |
+| `NvAPI_DRS_CreateSession` / `DestroySession` | `0x0694D52E` / `0xDAD9CFF8` |
+| `NvAPI_DRS_LoadSettings` | `0x375DBD6B` |
+| `NvAPI_DRS_EnumProfiles` / `GetProfileInfo` | `0xBC371EE0` / `0x61CD6FD6` |
+| `NvAPI_DRS_EnumApplications` | `0x7FA2173A` |
+
+A December 2026 driver has ~7,750 profiles with ~10,900 distinct exe names. The list also contains
+non-games (browsers, Office, Discord, launchers, overlay helpers, Windows shell processes, generic
+names like `launcher.exe`), hence razer-tray's extra rules: deny list, same session, user-openable
+process outside `%WINDIR%`, visible top-level window.
+
+## Removing Synapse 4 silently
+
+`RazerInstaller.exe /uninstall true /silent true /app anne` (`anne` = Synapse 4) only starts the
+component uninstaller and exits, which kills it. What works: run each component's uninstaller and wait,
+`%WINDIR%\Installer\Razer\<component>\uninstall.exe "/U:<same folder>\uninstall.xml" /S` for
+`Razer Synapse`, then `RazerAppEngine Upgrade`. `scripts/remove-synapse.ps1` does this and cleans up
+the rest (driver packages, services, folders, firewall rules).
