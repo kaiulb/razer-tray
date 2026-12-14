@@ -5,7 +5,7 @@
 **Everything I used from Razer Synapse, in one 55 KB Windows tray app.**<br>
 Mouse battery · polling rate per app · static keyboard lighting · no services, no drivers, no cloud.
 
-<img src="docs/img/tray.svg" width="640" alt="razer-tray in the Windows 11 taskbar: polling rate icon and mouse battery icon, at the desktop and in a game">
+<img src="docs/img/tray.svg" width="600" alt="The razer-tray icon in the Windows 11 taskbar: blue because the mouse is charging, 1k at the desktop, 4k in a game">
 
 </div>
 
@@ -22,10 +22,9 @@ Mouse battery · polling rate per app · static keyboard lighting · no services
 
 ## Features
 
-<img src="docs/img/states.svg" width="640" alt="Icon states: battery green, amber, red, blue when charging, grey when asleep; polling 1k at the desktop, 4k or 8k in purple while a game runs">
+<img src="docs/img/states.svg" width="640" alt="One icon: the colour shows the mouse battery (green, amber, red, blue when charging, grey when asleep), the text shows the polling rate (1k at the desktop, 4k or 8k in games)">
 
-- **Battery icon**: mouse charge in percent, colour by state, one warning at 15 %.
-- **Polling icon**: the rate the mouse (or keyboard) runs at right now.
+- **One tray icon**: colour = mouse battery, text = the polling rate in use right now. Percent in the tooltip, one warning at 15 %.
 - **Desktop and in-game rates** per device, 125–8000 Hz, switched automatically.
 - **Game detection** from the NVIDIA driver's own profile list: no game service, no process logging.
 - **Static white keyboard** at full brightness, stored on the keyboard.
@@ -86,6 +85,7 @@ mouse_hz=1000          ; desktop
 mouse_game_hz=4000     ; in game
 keyboard_hz=1000
 keyboard_game_hz=8000
+icon_text=1            ; 1 mouse rate, 2 keyboard rate, 0 battery %
 [games]
 add=mygame.exe
 ignore=someapp.exe

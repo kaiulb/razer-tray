@@ -25,9 +25,9 @@ enum { TIMER_POLL = 1, TIMER_APPLY = 2, TIMER_GAMES = 3, TIMER_PROMOTE = 4 };
 enum {
     ID_M_DESK = 100, ID_M_GAME = 120, ID_K_DESK = 140, ID_K_GAME = 160,
     ID_WHITE = 300, ID_BOOST, ID_REFRESH, ID_AUTOSTART, ID_SETTINGS, ID_EXIT,
-    ID_RI_OFF, ID_RI_MOUSE, ID_RI_KBD
+    ID_IT_BATT, ID_IT_MOUSE, ID_IT_KBD
 };
-enum { RATE_ICON_OFF = 0, RATE_ICON_MOUSE = 1, RATE_ICON_KBD = 2 };
+enum { ICON_TEXT_BATTERY = 0, ICON_TEXT_MOUSE = 1, ICON_TEXT_KBD = 2 };
 enum { JOB_REFRESH = 1, JOB_APPLY = 2, JOB_QUIT = 4 };
 
 static const int RATES[] = { 125, 500, 1000, 2000, 4000, 8000 };
@@ -38,7 +38,7 @@ static struct {
     volatile LONG mouse_game_hz, kbd_game_hz;  /* in-game rates, live slot */
     volatile LONG boost, white, bright_pct;
     int interval_s, low_pct, scan_s;
-    int rate_icon;                             /* second tray icon: 0 off, 1 mouse rate, 2 keyboard rate */
+    int icon_text;                             /* icon text: 1 mouse rate, 2 keyboard rate, 0 battery % */
     WCHAR games_add[1024], games_ignore[1024];
 } cfg;
 
@@ -56,8 +56,7 @@ static HANDLE g_wake, g_thread;
 static volatile LONG g_jobs, g_game_active;
 static char g_game[128];
 static HWND g_hwnd;
-static NOTIFYICONDATAW g_nid, g_nid2;          /* 1 = battery, 2 = polling rate */
-static int g_nid2_shown;
+static NOTIFYICONDATAW g_nid;
 static UINT g_taskbar_created;
 static WCHAR g_ini[MAX_PATH], g_log[MAX_PATH], g_cache[MAX_PATH], g_exe[MAX_PATH];
 static int g_low_warned, g_games_n;
@@ -113,7 +112,7 @@ static void cfg_load(void)
     cfg.interval_s    = ini_int(L"battery_interval_s", 60);
     cfg.low_pct       = ini_int(L"low_battery_pct", 15);
     cfg.scan_s        = ini_int(L"game_scan_s", 3);
-    cfg.rate_icon     = ini_int(L"rate_icon", RATE_ICON_MOUSE);
+    cfg.icon_text     = ini_int(L"icon_text", ICON_TEXT_MOUSE);
     GetPrivateProfileStringW(L"games", L"add", L"", cfg.games_add, 1024, g_ini);
     GetPrivateProfileStringW(L"games", L"ignore", L"", cfg.games_ignore, 1024, g_ini);
     if (cfg.interval_s < 10) cfg.interval_s = 10;
@@ -133,7 +132,7 @@ static void cfg_save(void)
     ini_put(L"battery_interval_s", cfg.interval_s);
     ini_put(L"low_battery_pct", cfg.low_pct);
     ini_put(L"game_scan_s", cfg.scan_s);
-    ini_put(L"rate_icon", cfg.rate_icon);
+    ini_put(L"icon_text", cfg.icon_text);
     WritePrivateProfileStringW(L"games", L"add", cfg.games_add, g_ini);
     WritePrivateProfileStringW(L"games", L"ignore", cfg.games_ignore, g_ini);
 }
@@ -291,40 +290,37 @@ static void game_tick(void)
 
 static HICON badge_icon(const WCHAR *txt, COLORREF bg, COLORREF fg);
 
-/* battery icon: number = percent, colour = state */
-static HICON make_icon(const snap_t *s)
+/* rate shown in the icon: the configured device, or the other one if it is missing */
+static int icon_rate_hz(const snap_t *s)
 {
-    COLORREF bg, fg = RGB(255, 255, 255);
-    WCHAR txt[8];
-    if (!s->have_mouse)            { bg = RGB(97, 97, 97);  wcscpy(txt, L"?"); }
-    else if (s->batt < 0)          { bg = RGB(97, 97, 97);  wcscpy(txt, L"\x2013"); }
-    else {
-        swprintf(txt, 8, L"%d", s->batt);
-        if (s->asleep)             bg = RGB(97, 97, 97);
-        else if (s->charging)      bg = RGB(21, 101, 192);
-        else if (s->batt < 20)     bg = RGB(198, 40, 40);
-        else if (s->batt < 50)   { bg = RGB(249, 168, 37); fg = RGB(24, 24, 24); }
-        else                       bg = RGB(46, 125, 50);
-    }
-    return badge_icon(txt, bg, fg);
-}
-
-/* polling icon: "1k", "4k", "8k", "500" ...; purple while the in-game rate is active */
-static int rate_icon_hz(const snap_t *s)
-{
-    int hz = cfg.rate_icon == RATE_ICON_KBD ? s->kbd_hz : s->mouse_hz;
-    if (hz <= 0) hz = cfg.rate_icon == RATE_ICON_KBD ? s->mouse_hz : s->kbd_hz;   /* device missing: other one */
+    int hz = cfg.icon_text == ICON_TEXT_KBD ? s->kbd_hz : s->mouse_hz;
+    if (hz <= 0) hz = cfg.icon_text == ICON_TEXT_KBD ? s->mouse_hz : s->kbd_hz;
     return hz;
 }
 
-static HICON make_rate_icon(const snap_t *s, int boosted)
+/* one icon: background = mouse battery state, text = live polling rate ("1k", "4k", "8k", "500")
+ * or the battery percent when icon_text = 0 */
+static HICON make_icon(const snap_t *s)
 {
-    int hz = rate_icon_hz(s);
+    COLORREF bg = RGB(97, 97, 97), fg = RGB(255, 255, 255);         /* grey: no mouse, unknown, asleep */
+    if (s->have_mouse && s->batt >= 0 && !s->asleep) {
+        if (s->charging)          bg = RGB(21, 101, 192);
+        else if (s->batt < 20)    bg = RGB(198, 40, 40);
+        else if (s->batt < 50)  { bg = RGB(249, 168, 37); fg = RGB(24, 24, 24); }
+        else                      bg = RGB(46, 125, 50);
+    }
     WCHAR txt[8];
-    if (hz <= 0)              wcscpy(txt, L"\x2013");
-    else if (hz >= 1000)      swprintf(txt, 8, L"%dk", hz / 1000);
-    else                      swprintf(txt, 8, L"%d", hz);
-    return badge_icon(txt, boosted ? RGB(106, 27, 154) : RGB(55, 71, 79), RGB(255, 255, 255));
+    if (cfg.icon_text == ICON_TEXT_BATTERY) {
+        if (!s->have_mouse)       wcscpy(txt, L"?");
+        else if (s->batt < 0)     wcscpy(txt, L"\x2013");
+        else                      swprintf(txt, 8, L"%d", s->batt);
+    } else {
+        int hz = icon_rate_hz(s);
+        if (hz <= 0)              wcscpy(txt, L"\x2013");
+        else if (hz >= 1000)      swprintf(txt, 8, L"%dk", hz / 1000);
+        else                      swprintf(txt, 8, L"%d", hz);
+    }
+    return badge_icon(txt, bg, fg);
 }
 
 /* rounded square in bg with the largest bold text that fits */
@@ -412,28 +408,6 @@ static void update_tray(int add)
         Shell_NotifyIconW(NIM_MODIFY, &g_nid);
     }
     if (old) DestroyIcon(old);
-
-    if (cfg.rate_icon != RATE_ICON_OFF) {
-        int boosted = g_game_active && cfg.boost;
-        HICON old2 = g_nid2.hIcon;
-        g_nid2.hIcon = make_rate_icon(&s, boosted);
-        WCHAR game[64] = L"desktop rates";
-        if (boosted) swprintf(game, 64, L"in-game rates (%hs)", g_game);
-        swprintf(g_nid2.szTip, 128, L"Polling: mouse %d Hz \x00B7 keyboard %d Hz\n%ls", s.mouse_hz, s.kbd_hz, game);
-        g_nid2.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP;
-        if (add || !g_nid2_shown) {
-            Shell_NotifyIconW(NIM_ADD, &g_nid2);
-            g_nid2.uVersion = NOTIFYICON_VERSION_4;
-            Shell_NotifyIconW(NIM_SETVERSION, &g_nid2);
-            g_nid2_shown = 1;
-        } else {
-            Shell_NotifyIconW(NIM_MODIFY, &g_nid2);
-        }
-        if (old2) DestroyIcon(old2);
-    } else if (g_nid2_shown) {
-        Shell_NotifyIconW(NIM_DELETE, &g_nid2);
-        g_nid2_shown = 0;
-    }
 }
 
 /* Windows 11 puts new tray icons into the overflow. Pin ours once: set IsPromoted=1 only where
@@ -541,10 +515,10 @@ static void show_menu(void)
     AppendMenuW(m, MF_STRING | (cfg.boost ? MF_CHECKED : 0), ID_BOOST, L"Switch to in-game rates when a game runs");
     AppendMenuW(m, MF_STRING | (cfg.white ? MF_CHECKED : 0), ID_WHITE, L"Keyboard static white");
     HMENU ri = CreatePopupMenu();
-    AppendMenuW(ri, MF_STRING | (cfg.rate_icon == RATE_ICON_MOUSE ? MF_CHECKED : 0), ID_RI_MOUSE, L"Mouse rate");
-    AppendMenuW(ri, MF_STRING | (cfg.rate_icon == RATE_ICON_KBD ? MF_CHECKED : 0), ID_RI_KBD, L"Keyboard rate");
-    AppendMenuW(ri, MF_STRING | (cfg.rate_icon == RATE_ICON_OFF ? MF_CHECKED : 0), ID_RI_OFF, L"Off");
-    AppendMenuW(m, MF_POPUP, (UINT_PTR)ri, L"Polling rate icon");
+    AppendMenuW(ri, MF_STRING | (cfg.icon_text == ICON_TEXT_MOUSE ? MF_CHECKED : 0), ID_IT_MOUSE, L"Mouse polling rate");
+    AppendMenuW(ri, MF_STRING | (cfg.icon_text == ICON_TEXT_KBD ? MF_CHECKED : 0), ID_IT_KBD, L"Keyboard polling rate");
+    AppendMenuW(ri, MF_STRING | (cfg.icon_text == ICON_TEXT_BATTERY ? MF_CHECKED : 0), ID_IT_BATT, L"Battery percent");
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)ri, L"Icon text (colour = battery)");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     if (g_games_n >= 0) swprintf(b, 128, L"Game list: %d exe names from NVIDIA driver", g_games_n);
     else                swprintf(b, 128, L"Game list: NVIDIA driver list not available");
@@ -584,13 +558,12 @@ static void on_command(int id)
     case ID_AUTOSTART: autostart_set(!autostart_get()); break;
     case ID_SETTINGS:  cfg_save(); ShellExecuteW(NULL, L"open", L"notepad.exe", g_ini, NULL, SW_SHOWNORMAL); break;
     case ID_EXIT:      DestroyWindow(g_hwnd); break;
-    case ID_RI_OFF:
-    case ID_RI_MOUSE:
-    case ID_RI_KBD:
-        cfg.rate_icon = id == ID_RI_MOUSE ? RATE_ICON_MOUSE : id == ID_RI_KBD ? RATE_ICON_KBD : RATE_ICON_OFF;
+    case ID_IT_BATT:
+    case ID_IT_MOUSE:
+    case ID_IT_KBD:
+        cfg.icon_text = id == ID_IT_MOUSE ? ICON_TEXT_MOUSE : id == ID_IT_KBD ? ICON_TEXT_KBD : ICON_TEXT_BATTERY;
         cfg_save();
         update_tray(0);
-        if (cfg.rate_icon != RATE_ICON_OFF) SetTimer(g_hwnd, TIMER_PROMOTE, 2000, NULL);
         break;
     }
 }
@@ -680,7 +653,6 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_DESTROY:
         Shell_NotifyIconW(NIM_DELETE, &g_nid);
-        if (g_nid2_shown) Shell_NotifyIconW(NIM_DELETE, &g_nid2);
         PostQuitMessage(0);
         return 0;
     }
@@ -721,8 +693,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     g_nid.hWnd = g_hwnd;
     g_nid.uID = 1;
     g_nid.uCallbackMessage = WM_TRAY;
-    g_nid2 = g_nid;
-    g_nid2.uID = 2;
     update_tray(1);
     SetTimer(g_hwnd, TIMER_PROMOTE, 3000, NULL);
 
@@ -743,7 +713,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     if (g_game_active && cfg.boost) restore_desktop_rates();
     if (dn) UnregisterDeviceNotification(dn);
     if (g_nid.hIcon) DestroyIcon(g_nid.hIcon);
-    if (g_nid2.hIcon) DestroyIcon(g_nid2.hIcon);
     tlog("exit");
     ReleaseMutex(mutex);
     return 0;
