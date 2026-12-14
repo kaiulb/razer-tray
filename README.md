@@ -41,7 +41,7 @@ flowchart LR
         UI <--> W
     end
     NV[("NVIDIA driver<br/>profile list")] -- "game exe names<br/>at start, delta only" --> UI
-    LIB[("game library folders<br/>steamapps\\common, Epic …")] -- "exe path" --> UI
+    LIB[("game library folders<br/>steamapps\common, Epic …")] -- "exe path" --> UI
     W <-- "90-byte HID<br/>feature reports" --> M["Viper V3 Pro<br/>(HyperSpeed dongle)"]
     W <-- "90-byte HID<br/>feature reports" --> K["Huntsman V2 TKL"]
 ```
@@ -91,7 +91,8 @@ icon_text=1            ; 1 mouse rate, 2 keyboard rate, 0 battery %
 [games]
 add=mygame.exe
 ignore=someapp.exe
-paths=D:\Games\        ; extra game folders
+; extra game folders, comma separated
+paths=D:\Games\
 ```
 
 ## razerctl
