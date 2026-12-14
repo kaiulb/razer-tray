@@ -91,6 +91,20 @@ non-games (browsers, Office, Discord, launchers, overlay helpers, Windows shell 
 names like `launcher.exe`), hence razer-tray's extra rules: deny list, same session, user-openable
 process outside `%WINDIR%`, visible top-level window.
 
+## Snap Tap (not implemented)
+
+The Huntsman V2 TKL (firmware v1.0) has no Snap Tap (SOCD, last key wins, e.g. A+D) in its firmware:
+Synapse did it in software through Razer's drivers, so it is gone once both are removed.
+
+Ways to add it back to razer-tray later:
+
+- **Low-level keyboard hook** (`WH_KEYBOARD_LL` + `SendInput`): no driver, simple. Games and anti-cheats can
+  see the corrected keys as injected (`LLKHF_INJECTED`, raw input without a device handle).
+  Limit it to detected games, otherwise fast typing rolls can repeat a key.
+- **Kernel filter driver** (e.g. the third-party Interception driver): keys look like hardware input, but
+  some anti-cheats block or flag these drivers.
+- Valve kicks players who use Snap Tap or SOCD on official CS2 servers, whichever way it is done.
+
 ## Removing Synapse 4 silently
 
 `RazerInstaller.exe /uninstall true /silent true /app anne` (`anne` = Synapse 4) only starts the

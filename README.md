@@ -111,3 +111,6 @@ razerctl raw mouse 02 07 80 00     any command, hex
 
 Other Razer devices that speak the same protocol should work after adding their PID to
 `rz_models[]` in [`src/razer.c`](src/razer.c). Protocol details: [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+Not included: Snap Tap. The Huntsman V2 TKL has no firmware support; Synapse emulated it through
+its drivers. Options are in [docs/PROTOCOL.md](docs/PROTOCOL.md#snap-tap-not-implemented).
