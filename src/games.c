@@ -16,7 +16,9 @@ static const char *const DENY[] = {
     "unitycrashhandler64.exe", "unitycrashhandler32.exe",
     "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwebhelper.exe", "battle.net.exe",
     "galaxyclient.exe", "eadesktop.exe", "origin.exe", "upc.exe", "ubisoftconnect.exe",
-    "riotclientservices.exe", "riotclientux.exe",
+    "riotclientservices.exe", "riotclientux.exe", "riot client.exe", "riotclientuxrender.exe", "riotclientcrashhandler.exe",
+    "unrealcefsubprocess.exe", "uplaywebcore.exe", "galaxyclient helper.exe", "eabackgroundservice.exe",
+    "easyanticheat.exe", "easyanticheat_eos.exe", "beservice.exe", "crashpad_handler.exe",
     "firefox.exe", "chrome.exe", "msedge.exe", "msedgewebview2.exe", "brave.exe", "opera.exe", "vivaldi.exe",
     "iexplore.exe",
     "winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe", "onenote.exe", "teams.exe", "ms-teams.exe",
@@ -205,6 +207,11 @@ static const wchar_t *const LIB_DEFAULT[] = {
     L"\\steamapps\\common\\", L"\\epic games\\", L"\\gog galaxy\\games\\", L"\\gog games\\",
     L"\\xboxgames\\", L"\\ea games\\", L"\\ubisoft game launcher\\games\\", L"\\riot games\\",
 };
+/* launchers and installers that live inside those folders are not games */
+static const wchar_t *const LIB_EXCLUDE[] = {
+    L"\\riot games\\riot client\\", L"\\epic games\\launcher\\", L"\\steamapps\\common\\steamworks shared\\",
+    L"\\steamapps\\common\\steam controller configs\\",
+};
 static wchar_t g_lib[32][160];
 static int g_nlib;
 
@@ -255,6 +262,8 @@ static int path_flags(DWORD pid, const char *key)
             if (!(!_wcsnicmp(path, win, wl) && path[wl] == L'\\')) flags |= P_OK;
             for (wchar_t *c = path; *c; c++) *c = towlower(*c);
             for (int i = 0; i < g_nlib; i++) if (wcsstr(path, g_lib[i])) { flags |= P_LIB; break; }
+            for (size_t i = 0; i < sizeof LIB_EXCLUDE / sizeof *LIB_EXCLUDE; i++)
+                if (wcsstr(path, LIB_EXCLUDE[i])) flags &= ~P_LIB;
         }
         CloseHandle(h);
     }
