@@ -34,15 +34,21 @@ static void plog(const char *fmt, ...)
     putchar('\n');
 }
 
+static void pline(const char *l) { puts(l); }
+
 static int cmd_games(void)
 {
     wchar_t cache[MAX_PATH];
     GetTempPathW(MAX_PATH, cache);
     wcscat(cache, L"razerctl-nvidia-games.txt");
-    int n = games_sync(cache, NULL, NULL, plog);
+    int n = games_sync(cache, NULL, NULL, NULL, plog);
     char name[128];
-    if (games_scan(name, sizeof name)) printf("running game: %s\n", name);
+    const char *why = "";
+    if (games_scan_ex(name, sizeof name, &why, 0)) printf("running game (this session): %s (%s)\n", name, why);
+    else if (games_scan_ex(name, sizeof name, &why, GS_ANY_SESSION | GS_NO_WINDOW))
+        printf("game candidate in another session (window not checked): %s (%s)\n", name, why);
     else printf("no game running\n");
+    if (rz_verbose) { puts(""); games_explain(pline); }
     return n < 0;
 }
 

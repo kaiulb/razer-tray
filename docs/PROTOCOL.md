@@ -89,7 +89,8 @@ via `nvapi_QueryInterface`:
 A December 2026 driver has ~7,750 profiles with ~10,900 distinct exe names. The list also contains
 non-games (browsers, Office, Discord, launchers, overlay helpers, Windows shell processes, generic
 names like `launcher.exe`), hence razer-tray's extra rules: deny list, same session, user-openable
-process outside `%WINDIR%`, visible top-level window.
+process outside `%WINDIR%`, visible top-level window. Indie games often have no NVIDIA profile, so
+programs in game library folders (`\steamapps\common\`, Epic, GOG, Xbox, EA, Ubisoft, Riot) count too.
 
 ## Snap Tap (not implemented)
 

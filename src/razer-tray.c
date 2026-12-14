@@ -39,7 +39,7 @@ static struct {
     volatile LONG boost, white, bright_pct;
     int interval_s, low_pct, scan_s;
     int icon_text;                             /* icon text: 1 mouse rate, 2 keyboard rate, 0 battery % */
-    WCHAR games_add[1024], games_ignore[1024];
+    WCHAR games_add[1024], games_ignore[1024], games_paths[1024];
 } cfg;
 
 typedef struct {
@@ -115,6 +115,7 @@ static void cfg_load(void)
     cfg.icon_text     = ini_int(L"icon_text", ICON_TEXT_MOUSE);
     GetPrivateProfileStringW(L"games", L"add", L"", cfg.games_add, 1024, g_ini);
     GetPrivateProfileStringW(L"games", L"ignore", L"", cfg.games_ignore, 1024, g_ini);
+    GetPrivateProfileStringW(L"games", L"paths", L"", cfg.games_paths, 1024, g_ini);
     if (cfg.interval_s < 10) cfg.interval_s = 10;
     if (cfg.scan_s < 1) cfg.scan_s = 1;
     if (cfg.bright_pct < 0 || cfg.bright_pct > 100) cfg.bright_pct = 100;
@@ -135,11 +136,12 @@ static void cfg_save(void)
     ini_put(L"icon_text", cfg.icon_text);
     WritePrivateProfileStringW(L"games", L"add", cfg.games_add, g_ini);
     WritePrivateProfileStringW(L"games", L"ignore", cfg.games_ignore, g_ini);
+    WritePrivateProfileStringW(L"games", L"paths", cfg.games_paths, g_ini);
 }
 
 static void games_reload(void)
 {
-    g_games_n = games_sync(g_cache, cfg.games_add, cfg.games_ignore, tlog);
+    g_games_n = games_sync(g_cache, cfg.games_add, cfg.games_ignore, cfg.games_paths, tlog);
 }
 
 /* ---------------------------------------------------------------- worker */
@@ -272,12 +274,13 @@ static void game_tick(void)
 {
     static int hits, misses;
     char name[128] = "";
-    int found = games_scan(name, sizeof name);
+    const char *why = "";
+    int found = games_scan_ex(name, sizeof name, &why, 0);
     if (found) { hits++; misses = 0; } else { misses++; hits = 0; }
     if (!g_game_active && hits >= 2) {           /* two scans in a row: ignore short-lived processes */
         snprintf(g_game, sizeof g_game, "%s", name);
         InterlockedExchange(&g_game_active, 1);
-        tlog("game started: %s", g_game);
+        tlog("game started: %s (%s)", g_game, why);
         queue(JOB_REFRESH);
     } else if (g_game_active && misses >= 2) {
         tlog("game stopped: %s", g_game);

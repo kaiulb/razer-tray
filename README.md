@@ -26,7 +26,7 @@ Mouse battery · polling rate per app · static keyboard lighting · no services
 
 - **One tray icon**: colour = mouse battery, text = the polling rate in use right now. Percent in the tooltip, one warning at 15 %.
 - **Desktop and in-game rates** per device, 125–8000 Hz, switched automatically.
-- **Game detection** from the NVIDIA driver's own profile list: no game service, no process logging.
+- **Game detection** from the NVIDIA driver's profile list plus game library folders (Steam, Epic, GOG, Xbox, EA, Ubisoft, Riot): no game service, no process logging.
 - **Static white keyboard** at full brightness, stored on the keyboard.
 - Re-applies settings after replug and resume, re-creates its icons when Explorer restarts. Plain ini file.
 
@@ -41,6 +41,7 @@ flowchart LR
         UI <--> W
     end
     NV[("NVIDIA driver<br/>profile list")] -- "game exe names<br/>at start, delta only" --> UI
+    LIB[("game library folders<br/>steamapps\\common, Epic …")] -- "exe path" --> UI
     W <-- "90-byte HID<br/>feature reports" --> M["Viper V3 Pro<br/>(HyperSpeed dongle)"]
     W <-- "90-byte HID<br/>feature reports" --> K["Huntsman V2 TKL"]
 ```
@@ -55,9 +56,10 @@ stateDiagram-v2
     Game --> Desktop: game gone for 2 scans / tray exits
 ```
 
-A process counts as a game when its exe is in NVIDIA's list, runs in your session outside
-`C:\Windows`, owns a visible window and is not on the built-in deny list (browsers, launchers,
-overlay helpers). Add or ignore games in the ini.
+A process counts as a game when its exe is in NVIDIA's list **or** it runs from a game library
+folder (indie games NVIDIA has no profile for), it runs in your session outside `C:\Windows`, owns a
+visible window and is not on the built-in deny list (browsers, launchers, overlay helpers).
+Add games, folders or exclusions in the ini; `razerctl -v games` shows why a process does or doesn't count.
 
 ## Install
 
@@ -89,6 +91,7 @@ icon_text=1            ; 1 mouse rate, 2 keyboard rate, 0 battery %
 [games]
 add=mygame.exe
 ignore=someapp.exe
+paths=D:\Games\        ; extra game folders
 ```
 
 ## razerctl
@@ -97,7 +100,7 @@ ignore=someapp.exe
 razerctl status                    firmware, mode, polling (live/stored), battery, lighting
 razerctl poll mouse 8000 [live]    set a rate (stored slot unless "live")
 razerctl white keyboard 100        static white, percent brightness
-razerctl games                     NVIDIA list size, running game
+razerctl -v games                  running game + why each candidate does (not) count
 razerctl raw mouse 02 07 80 00     any command, hex
 ```
 

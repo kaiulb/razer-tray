@@ -10,10 +10,13 @@ param(
   [string]$FakeGame = "$PSScriptRoot\..\bin\tools\fakegame.exe",
   [string]$Ctl = 'C:\Program Files\RazerTray\razerctl.exe',
   [string]$GameName = 'witcher3.exe',
-  [int]$Seconds = 25
+  [int]$Seconds = 25,
+  [switch]$FolderRule          # test the game-folder rule: fake game under ...\steamapps\common\ with a name NVIDIA does not list
 )
 $ErrorActionPreference = 'Stop'
-$dir = Join-Path $env:TEMP 'razer-tray-test'
+$root = Join-Path $env:TEMP 'razer-tray-test'
+$dir = $root
+if ($FolderRule) { $dir = Join-Path $root 'steamapps\common\FolderRuleTest'; if ($GameName -eq 'witcher3.exe') { $GameName = 'folderrule-test.exe' } }
 New-Item -ItemType Directory -Force $dir | Out-Null
 Copy-Item $FakeGame (Join-Path $dir $GameName) -Force
 
@@ -33,7 +36,7 @@ try {
   & $Ctl status | Select-String 'Razer|polling'
 } finally {
   Unregister-ScheduledTask -TaskName 'RazerTray-fakegame' -Confirm:$false
-  Remove-Item $dir -Recurse -Force
+  Remove-Item $root -Recurse -Force
 }
 '=== razer-tray log'
 Get-Content "$env:APPDATA\RazerTray\razer-tray.log" -Tail 8
