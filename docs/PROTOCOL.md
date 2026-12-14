@@ -27,6 +27,10 @@ sequenceDiagram
   feature reports still work.
 - Skip `RZVIRTUAL` collections (Razer's virtual bus driver).
 - Works with or without Razer's kernel drivers installed.
+- razer-tray groups collections by physical USB device (parent of the per-interface node), takes the
+  91-byte collection with the lowest interface number, and classifies the device by the collections on
+  its first interface: mouse (`01:02`) or keyboard (`01:06`). Mice also expose keyboard collections for
+  macros and keyboards expose mouse collections, so "any mouse collection" is not enough.
 
 ## Report layout
 
@@ -53,10 +57,18 @@ sequenceDiagram
 | Get Chroma Effect | `50 0F 82` | `[1, region]` → `[profile, region, effect, flags, rate, nColors, r, g, b …]` |
 | Set Chroma Effect | `09 0F 02` | `[1, region, effect, 0, 0, 1, r, g, b]` · effect `0` off `1` static `3` spectrum |
 | Get / Set Chroma Brightness | `03 0F 84` / `03 0F 04` | `[1, region (, 0…255)]` |
-| Get Chroma Region ID List | `50 0F 80` | keyboard → `05 19 03 06 16 …` · mouse: not supported |
+| Get Chroma Region ID List | `50 0F 80` | → 5-byte entries `[zone, update rate, data type, columns, rows]` × n (n = size / 5) |
+| Get / Set Device Polling Period (older devices) | `01 00 85` / `01 00 05` | `[code]` · `01`=1000 `02`=500 `08`=125 Hz, no slots |
+| Get / Set LED State (older devices) | `03 03 80` / `03 03 00` | `[1, led (, 0/1)]` |
+| Get / Set LED RGB | `05 03 81` / `05 03 01` | `[1, led (, r, g, b)]` |
+| Get / Set LED Effect | `03 03 82` / `03 03 02` | `[1, led (, effect)]` · `0` static |
+| Get / Set LED Brightness | `03 03 83` / `03 03 03` | `[1, led (, 0…255)]` |
+| Set LED Matrix Effect (older keyboards) | `04 03 0A` | static: `[06, r, g, b]` |
 
-Regions: `0` all, `5` backlight. The Viper V3 Pro answers *not supported* to every lighting command
-(it has no LEDs).
+Zones: `0` all, `1` scroll wheel, `3` battery, `4` logo, `5` backlight, `16`/`17` right/left side.
+The Huntsman V2 TKL lists one zone, `05 19 03 06 16`: backlight, RGB matrix 6 × 22.
+The Viper V3 Pro answers *not supported* to every lighting command (it has no LEDs).
+The class `03` LED commands come from Synapse's command tables and are untested.
 
 ## Polling slots
 

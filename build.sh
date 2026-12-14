@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 CC=${CC:-x86_64-w64-mingw32-gcc}
 CFLAGS="-O2 -Wall -Wextra -static -s"
-LIBS="-lhid -lsetupapi"
+LIBS="-lhid -lsetupapi -lcfgmgr32"
 mkdir -p bin/tools
 
 $CC $CFLAGS -municode -mwindows -o bin/razer-tray.exe \

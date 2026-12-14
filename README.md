@@ -27,7 +27,8 @@ Mouse battery · polling rate per app · static keyboard lighting · no services
 - **One tray icon**: colour and level bar = mouse battery, text = the polling rate in use right now. Anti-aliased, crisp at any display scale. Percent in the tooltip, one warning at 15 %.
 - **Desktop and in-game rates** per device, 125–8000 Hz, switched automatically.
 - **Game detection** from the NVIDIA driver's profile list plus game library folders (Steam, Epic, GOG, Xbox, EA, Ubisoft, Riot): no game service, no process logging.
-- **Static white keyboard** at full brightness, stored on the keyboard.
+- **Works with other Razer mice and keyboards**: devices are detected and probed automatically (see [Devices](#devices)).
+- **Static white keyboards, mice with lighting off**, stored on the devices.
 - Re-applies settings after replug and resume, re-creates its icons when Explorer restarts. Plain ini file.
 
 ## How it works
@@ -42,8 +43,8 @@ flowchart LR
     end
     NV[("NVIDIA driver<br/>profile list")] -- "game exe names<br/>at start, delta only" --> UI
     LIB[("game library folders<br/>steamapps\common, Epic …")] -- "exe path" --> UI
-    W <-- "90-byte HID<br/>feature reports" --> M["Viper V3 Pro<br/>(HyperSpeed dongle)"]
-    W <-- "90-byte HID<br/>feature reports" --> K["Huntsman V2 TKL"]
+    W <-- "90-byte HID<br/>feature reports" --> M["Razer mice<br/>(wired or dongle)"]
+    W <-- "90-byte HID<br/>feature reports" --> K["Razer keyboards"]
 ```
 
 ```mermaid
@@ -98,23 +99,41 @@ paths=D:\Games\
 ## razerctl
 
 ```text
-razerctl status                    firmware, mode, polling (live/stored), battery, lighting
-razerctl poll mouse 8000 [live]    set a rate (stored slot unless "live")
-razerctl white keyboard 100        static white, percent brightness
+razerctl list                      detected devices: kind, USB id, control interface
+razerctl status                    probe every device: features, polling (live/stored), battery, lighting zones
+razerctl poll mouse 8000 [live]    set a rate (stored slot unless "live"; legacy devices 125/500/1000)
+razerctl white keyboard 100        static white on every zone, percent brightness
+razerctl off mouse                 lighting off on every zone
 razerctl -v games                  running game + why each candidate does (not) count
-razerctl raw mouse 02 07 80 00     any command, hex
+razerctl raw "#0" 02 07 80 00      any command, hex (devices: mouse, keyboard, USB product id, #index)
 ```
 
 ## Devices
 
-| USB ID | Device | Tested |
-|---|---|---|
-| `1532:00C1` | Viper V3 Pro via HyperSpeed dongle | battery, charging, 125–8000 Hz |
-| `1532:00C0` | Viper V3 Pro wired | same protocol, not tested |
-| `1532:026B` | Huntsman V2 TKL | lighting, 125–8000 Hz |
+Any Razer device with a control interface is picked up automatically: razer-tray groups its HID
+interfaces by physical USB device, decides mouse / keyboard / other from the HID collections, and asks
+the device what it supports.
 
-Other Razer devices that speak the same protocol should work after adding their PID to
-`rz_models[]` in [`src/razer.c`](src/razer.c). Protocol details: [docs/PROTOCOL.md](docs/PROTOCOL.md).
+```mermaid
+flowchart LR
+    A["USB device<br/>VID 1532"] --> B{"91-byte<br/>feature report?"}
+    B -- no --> X["ignored"]
+    B -- yes --> C["kind from first interface<br/>mouse · keyboard · other"]
+    C --> D["probe: firmware · mode · battery<br/>polling command · lighting zones"]
+    D --> E["tray: battery, rates,<br/>lighting per kind"]
+```
+
+| Feature | How it adapts | Tested |
+|---|---|---|
+| Polling | 8K command (125–8000 Hz, live + stored slot) or the older command (125/500/1000 Hz); unsupported rates fall back to the next lower one | 8K command |
+| Battery | any device that answers the battery command; the icon follows the main mouse | Viper V3 Pro |
+| Lighting | Chroma zones from the device's own zone list, or older per-LED zones; keyboards static white, mice off | Chroma zones |
+| Several devices | menu lists every device with battery and rate; rates apply per kind | 1 mouse + 1 keyboard |
+
+Tested hardware: Viper V3 Pro via HyperSpeed dongle (`1532:00C1`) and Huntsman V2 TKL (`1532:026B`).
+The older polling and LED commands follow Synapse's command tables but are untested without such a
+device. `razerctl status` output from other devices helps. Headsets and products on Razer's newer
+device protocols are not supported. Protocol details: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 Not included: Snap Tap. The Huntsman V2 TKL has no firmware support; Synapse emulated it through
 its drivers. Options are in [docs/PROTOCOL.md](docs/PROTOCOL.md#snap-tap-not-implemented).

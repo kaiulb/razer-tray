@@ -1,8 +1,9 @@
-/* razer-tray - tiny replacement for Razer Synapse on one PC:
- *   - tray icon with the mouse battery level (colour = state, number = percent)
- *   - keyboard: static white, full brightness (firmware effect, stored on the device)
- *   - polling rates per device: desktop rate (stored slot) and in-game rate (live slot, volatile)
- *   - game detection from the NVIDIA driver profile list (DRS), synced at start-up, delta only
+/* razer-tray - tiny replacement for Razer Synapse:
+ *   - every Razer device with a control interface is found automatically and probed for features
+ *   - tray icon: main mouse battery (colour + bar) and live polling rate (text)
+ *   - keyboards: static white; mice: lighting off (both stored on the device)
+ *   - polling rates per device kind: desktop rate (stored) and in-game rate (live slot where supported)
+ *   - game detection from the NVIDIA driver profile list (delta-synced at start) and game folders
  * Device I/O runs on a worker thread; the UI thread draws, scans processes and handles the menu.
  * Settings: %APPDATA%\RazerTray\razer-tray.ini, log: razer-tray.log, game cache: nvidia-games.txt
  */
@@ -26,7 +27,7 @@ enum { TIMER_POLL = 1, TIMER_APPLY = 2, TIMER_GAMES = 3, TIMER_PROMOTE = 4 };
 enum {
     ID_M_DESK = 100, ID_M_GAME = 120, ID_K_DESK = 140, ID_K_GAME = 160,
     ID_WHITE = 300, ID_BOOST, ID_REFRESH, ID_AUTOSTART, ID_SETTINGS, ID_EXIT,
-    ID_IT_BATT, ID_IT_MOUSE, ID_IT_KBD
+    ID_IT_BATT, ID_IT_MOUSE, ID_IT_KBD, ID_MOUSE_OFF
 };
 enum { ICON_TEXT_BATTERY = 0, ICON_TEXT_MOUSE = 1, ICON_TEXT_KBD = 2 };
 enum { JOB_REFRESH = 1, JOB_APPLY = 2, JOB_QUIT = 4 };
@@ -35,25 +36,33 @@ static const int RATES[] = { 125, 500, 1000, 2000, 4000, 8000 };
 #define NRATES ((int)(sizeof RATES / sizeof *RATES))
 
 static struct {
-    volatile LONG mouse_hz, kbd_hz;            /* desktop rates, stored slot; -1 = adopt device value */
-    volatile LONG mouse_game_hz, kbd_game_hz;  /* in-game rates, live slot */
-    volatile LONG boost, white, bright_pct;
+    volatile LONG mouse_hz, kbd_hz;            /* desktop rates (stored); -1 = adopt the device's value */
+    volatile LONG mouse_game_hz, kbd_game_hz;  /* in-game rates (live slot where supported) */
+    volatile LONG boost, white, bright_pct, mouse_off;
     int interval_s, low_pct, scan_s;
     int icon_text;                             /* icon text: 1 mouse rate, 2 keyboard rate, 0 battery % */
     int icon_bar;                              /* battery level bar under the text */
     WCHAR games_add[1024], games_ignore[1024], games_paths[1024];
 } cfg;
 
+/* what the UI shows per device */
 typedef struct {
-    int have_mouse, have_kbd;
-    int batt, charging, asleep;      /* batt -1 = never read */
-    int mouse_hz, kbd_hz;            /* live rates, 0 = unknown */
+    char name[64];
+    rz_kind kind;
+    int probed, asleep, has_batt, batt, charging, poll, hz, lights;   /* batt -1 = never read, hz 0 = unknown */
+} dev_view;
+
+typedef struct {
+    int n;
+    dev_view dev[RZ_MAX_DEV];
+    int mouse, kbd;                  /* main mouse / keyboard index, -1 = none */
+    unsigned mouse_rates, kbd_rates; /* bit i = RATES[i] offered by a device of that kind */
     WCHAR msg[256];
     int msg_warn;
 } snap_t;
 
 static CRITICAL_SECTION g_cs;
-static snap_t g_snap = { .batt = -1 };
+static snap_t g_snap = { .mouse = -1, .kbd = -1 };
 static HANDLE g_wake, g_thread;
 static volatile LONG g_jobs, g_game_active;
 static char g_game[128];
@@ -111,6 +120,7 @@ static void cfg_load(void)
     cfg.boost         = ini_int(L"game_boost", 1);
     cfg.white         = ini_int(L"keyboard_static_white", 1);
     cfg.bright_pct    = ini_int(L"keyboard_brightness", 100);
+    cfg.mouse_off     = ini_int(L"mouse_lighting_off", 1);
     cfg.interval_s    = ini_int(L"battery_interval_s", 60);
     cfg.low_pct       = ini_int(L"low_battery_pct", 15);
     cfg.scan_s        = ini_int(L"game_scan_s", 3);
@@ -133,6 +143,7 @@ static void cfg_save(void)
     ini_put(L"game_boost", cfg.boost);
     ini_put(L"keyboard_static_white", cfg.white);
     ini_put(L"keyboard_brightness", cfg.bright_pct);
+    ini_put(L"mouse_lighting_off", cfg.mouse_off);
     ini_put(L"battery_interval_s", cfg.interval_s);
     ini_put(L"low_battery_pct", cfg.low_pct);
     ini_put(L"game_scan_s", cfg.scan_s);
@@ -159,10 +170,11 @@ static void set_msg(snap_t *s, int warn, const WCHAR *fmt, ...)
     s->msg_warn = warn;
 }
 
+static LONG desktop_hz(rz_kind k) { return k == RZ_MOUSE ? cfg.mouse_hz : k == RZ_KEYBOARD ? cfg.kbd_hz : 0; }
+
 static int desired_live(rz_kind k)
 {
-    LONG desk = k == RZ_MOUSE ? cfg.mouse_hz : cfg.kbd_hz;
-    LONG game = k == RZ_MOUSE ? cfg.mouse_game_hz : cfg.kbd_game_hz;
+    LONG desk = desktop_hz(k), game = k == RZ_MOUSE ? cfg.mouse_game_hz : k == RZ_KEYBOARD ? cfg.kbd_game_hz : 0;
     return (int)(g_game_active && cfg.boost && game > 0 ? game : desk);
 }
 
@@ -170,93 +182,125 @@ static int desired_live(rz_kind k)
  * Returns 1 when done (success or permanent error), 0 to retry later (wireless device asleep). */
 static int setup_device(const rz_dev *d, snap_t *s)
 {
-    int rc, mode = -1, changed = 0, any = 0;
-    const char *nm = d->model->name;
-
-    if ((rc = rz_get_mode(d, &mode)) == RZ_ST_TIMEOUT) return 0;
-    if (rc == RZ_OK && mode != 0) {             /* Synapse leaves devices in driver mode */
-        rc = rz_set_mode(d, 0);
-        tlog("%s: device mode %d -> 0: %s", nm, mode, rz_strerr(rc));
+    int rc, mode = -1, changed = 0, applied = 0, any = 0;
+    if (d->caps.has_mode) {
+        if ((rc = rz_get_mode(d, &mode)) == RZ_ST_TIMEOUT) return 0;
+        if (rc == RZ_OK && mode != 0) {          /* Synapse leaves devices in driver mode */
+            rc = rz_set_mode(d, 0);
+            tlog("%s: device mode %d -> 0: %s", d->name, mode, rz_strerr(rc));
+        }
     }
-    if (d->model->kind == RZ_KEYBOARD && cfg.white) {
-        rc = rz_ensure_static(d, 255, 255, 255, cfg.bright_pct * 255 / 100, &changed);
+    if (rz_has_lighting(d)) {
+        rc = RZ_OK;
+        if (d->kind == RZ_KEYBOARD && cfg.white) {
+            rc = rz_ensure_static(d, 255, 255, 255, cfg.bright_pct * 255 / 100, &changed);
+            if (changed) { tlog("%s: static white %ld%% applied", d->name, cfg.bright_pct); any = 1; }
+        } else if (d->kind == RZ_MOUSE && cfg.mouse_off) {
+            rc = rz_ensure_off(d, &changed);
+            if (changed) { tlog("%s: lighting switched off", d->name); any = 1; }
+        }
         if (rc == RZ_ST_TIMEOUT) return 0;
-        if (rc != RZ_OK) set_msg(s, 1, L"Keyboard lighting failed: %hs", rz_strerr(rc));
-        if (changed) { tlog("%s: static white %ld%% applied", nm, cfg.bright_pct); any = 1; }
+        if (rc != RZ_OK) set_msg(s, 1, L"%hs: lighting failed: %hs", d->name, rz_strerr(rc));
     }
-    LONG desk = d->model->kind == RZ_MOUSE ? cfg.mouse_hz : cfg.kbd_hz;
-    if (desk > 0) {
-        rc = rz_ensure_poll(d, RZ_POLL_STORED, (int)desk, &changed);
+    LONG desk = desktop_hz(d->kind);
+    if (desk > 0 && d->caps.poll) {
+        rc = rz_ensure_poll(d, RZ_POLL_STORED, (int)desk, &changed, &applied);
         if (rc == RZ_ST_TIMEOUT) return 0;
-        if (rc != RZ_OK) set_msg(s, 1, L"%hs: %ld Hz failed: %hs", nm, desk, rz_strerr(rc));
-        if (changed) { tlog("%s: desktop polling (stored) -> %ld Hz", nm, desk); any = 1; }
+        if (rc != RZ_OK) set_msg(s, 1, L"%hs: %ld Hz failed: %hs", d->name, desk, rz_strerr(rc));
+        if (changed) { tlog("%s: desktop polling -> %d Hz%s", d->name, applied, applied != desk ? " (device limit)" : ""); any = 1; }
     }
-    if (!any) tlog("%s: settings already in place", nm);
+    if (!any) tlog("%s: settings already in place", d->name);
     return 1;
 }
 
 /* Every cycle: live rate = in-game rate while a game runs, else desktop rate. Returns live Hz or 0. */
 static int sync_live(const rz_dev *d, snap_t *s)
 {
-    int want = desired_live(d->model->kind), changed = 0, hz = 0;
+    int want = desired_live(d->kind), changed = 0, applied = 0, hz = 0;
     if (want > 0) {
-        int rc = rz_ensure_poll(d, RZ_POLL_LIVE, want, &changed);
+        int rc = rz_ensure_poll(d, RZ_POLL_LIVE, want, &changed, &applied);
         if (rc == RZ_OK && changed)
-            tlog("%s: live polling -> %d Hz (%s)", d->model->name, want, g_game_active && cfg.boost ? g_game : "desktop");
+            tlog("%s: live polling -> %d Hz (%s)", d->name, applied, g_game_active && cfg.boost ? g_game : "desktop");
         else if (rc != RZ_OK && rc != RZ_ST_TIMEOUT)
-            set_msg(s, 1, L"%hs: %d Hz failed: %hs", d->model->name, want, rz_strerr(rc));
+            set_msg(s, 1, L"%hs: %d Hz failed: %hs", d->name, want, rz_strerr(rc));
     }
     return rz_get_poll(d, RZ_POLL_LIVE, &hz) == RZ_OK ? hz : 0;
+}
+
+static unsigned rate_bits(const rz_dev *d)
+{
+    int r[8], n = rz_poll_rates(d, r, 8);
+    unsigned bits = 0;
+    for (int i = 0; i < n; i++) for (int k = 0; k < NRATES; k++) if (RATES[k] == r[i]) bits |= 1u << k;
+    return bits;
 }
 
 static DWORD WINAPI worker(LPVOID unused)
 {
     (void)unused;
-    int mouse_done = 0, kbd_done = 0;
+    /* per-device state carried across cycles, matched by control-interface path */
+    static rz_dev prev[RZ_MAX_DEV];
+    static dev_view prev_view[RZ_MAX_DEV];
+    static int prev_setup[RZ_MAX_DEV], prev_n;
     for (;;) {
         WaitForSingleObject(g_wake, INFINITE);
         LONG jobs = InterlockedExchange(&g_jobs, 0);
         if (jobs & JOB_QUIT) break;
-        if (jobs & JOB_APPLY) mouse_done = kbd_done = 0;
 
-        snap_t s;
-        EnterCriticalSection(&g_cs);
-        s = g_snap;
-        LeaveCriticalSection(&g_cs);
-        s.msg[0] = 0;
+        snap_t s = { .mouse = -1, .kbd = -1 };
+        rz_dev cur[RZ_MAX_DEV];
+        int setup[RZ_MAX_DEV] = {0}, n = rz_find(cur, RZ_MAX_DEV);
+        s.n = n;
 
-        rz_dev devs[8];
-        int n = rz_find(devs, 8);
-        const rz_dev *mouse = rz_pick(devs, n, RZ_MOUSE), *kbd = rz_pick(devs, n, RZ_KEYBOARD);
-        if (!mouse) mouse_done = 0;
-        if (!kbd) kbd_done = 0;
-        s.have_mouse = mouse != NULL;
-        s.have_kbd = kbd != NULL;
+        for (int i = 0; i < n; i++) {
+            rz_dev *d = &cur[i];
+            dev_view *v = &s.dev[i];
+            memset(v, 0, sizeof *v);
+            v->batt = -1;
+            for (int k = 0; k < prev_n; k++)
+                if (!wcscmp(prev[k].path, d->path)) { d->caps = prev[k].caps; setup[i] = prev_setup[k]; *v = prev_view[k]; }
+            if (jobs & JOB_APPLY) setup[i] = 0;
+            snprintf(v->name, sizeof v->name, "%s", d->name);
+            v->kind = d->kind;
+            v->asleep = 0;
 
-        if (kbd) {
-            int hz = 0;
-            if (cfg.kbd_hz < 0 && rz_get_poll(kbd, RZ_POLL_STORED, &hz) == RZ_OK && hz > 0) cfg.kbd_hz = hz;
-            if (!kbd_done) kbd_done = setup_device(kbd, &s);
-            s.kbd_hz = sync_live(kbd, &s);
-        } else s.kbd_hz = 0;
+            if (!d->caps.probed && rz_probe(d) == RZ_ST_TIMEOUT) { v->asleep = 1; continue; }
+            v->probed = 1;
+            v->has_batt = d->caps.battery;
+            v->poll = d->caps.poll;
+            v->lights = rz_has_lighting(d);
+            if (d->kind == RZ_MOUSE) s.mouse_rates |= rate_bits(d);
+            if (d->kind == RZ_KEYBOARD) s.kbd_rates |= rate_bits(d);
 
-        if (mouse) {
-            int pct = -1, ch = 0, hz = 0, rc = rz_battery(mouse, &pct);
-            if (rc == RZ_OK) {
-                s.batt = pct;
-                s.asleep = 0;
-                if (rz_charging(mouse, &ch) == RZ_OK) s.charging = ch;
-                if (cfg.mouse_hz < 0 && rz_get_poll(mouse, RZ_POLL_STORED, &hz) == RZ_OK && hz > 0) cfg.mouse_hz = hz;
-                if (!mouse_done) mouse_done = setup_device(mouse, &s);
-                s.mouse_hz = sync_live(mouse, &s);
-            } else {
-                s.asleep = 1;                   /* status 4: dongle cannot reach the mouse */
-                if (rc != RZ_ST_TIMEOUT) tlog("%s: battery read: %s", mouse->model->name, rz_strerr(rc));
+            if (d->caps.battery) {
+                int pct = -1, ch = 0, rc = rz_battery(d, &pct);
+                if (rc == RZ_ST_TIMEOUT) { v->asleep = 1; continue; }   /* dongle cannot reach the device */
+                if (rc == RZ_OK) { v->batt = pct; if (rz_charging(d, &ch) == RZ_OK) v->charging = ch; }
             }
-        } else {
-            s.asleep = 0;
-            s.mouse_hz = 0;
+            /* first run: adopt the rates the devices already use */
+            int hz = 0;
+            if (d->caps.poll && desktop_hz(d->kind) < 0 && rz_get_poll(d, RZ_POLL_STORED, &hz) == RZ_OK && hz > 0) {
+                if (d->kind == RZ_MOUSE) cfg.mouse_hz = hz;
+                else if (d->kind == RZ_KEYBOARD) cfg.kbd_hz = hz;
+            }
+            if (!setup[i]) setup[i] = setup_device(d, &s);
+            if (d->caps.poll) v->hz = sync_live(d, &s);
         }
+
+        /* main mouse: first one with a battery (awake preferred), else first mouse; main keyboard: first */
+        for (int i = 0; i < n; i++) {
+            if (s.dev[i].kind == RZ_KEYBOARD && s.kbd < 0) s.kbd = i;
+            if (s.dev[i].kind != RZ_MOUSE) continue;
+            if (s.mouse < 0) s.mouse = i;
+            const dev_view *m = &s.dev[s.mouse], *c = &s.dev[i];
+            int score_m = m->has_batt * 2 + !m->asleep, score_c = c->has_batt * 2 + !c->asleep;
+            if (score_c > score_m) s.mouse = i;
+        }
+
+        memcpy(prev, cur, sizeof cur);
+        memcpy(prev_view, s.dev, sizeof s.dev);
+        memcpy(prev_setup, setup, sizeof setup);
+        prev_n = n;
 
         EnterCriticalSection(&g_cs);
         g_snap = s;
@@ -295,39 +339,44 @@ static void game_tick(void)
 
 /* ---------------------------------------------------------------- icon */
 
+static const dev_view *main_mouse(const snap_t *s) { return s->mouse >= 0 ? &s->dev[s->mouse] : NULL; }
+static const dev_view *main_kbd(const snap_t *s) { return s->kbd >= 0 ? &s->dev[s->kbd] : NULL; }
 
 /* rate shown in the icon: the configured device, or the other one if it is missing */
 static int icon_rate_hz(const snap_t *s)
 {
-    int hz = cfg.icon_text == ICON_TEXT_KBD ? s->kbd_hz : s->mouse_hz;
-    if (hz <= 0) hz = cfg.icon_text == ICON_TEXT_KBD ? s->mouse_hz : s->kbd_hz;
-    return hz;
+    const dev_view *m = main_mouse(s), *k = main_kbd(s);
+    int mh = m ? m->hz : 0, kh = k ? k->hz : 0;
+    int hz = cfg.icon_text == ICON_TEXT_KBD ? kh : mh;
+    return hz > 0 ? hz : (cfg.icon_text == ICON_TEXT_KBD ? mh : kh);
 }
 
-/* one icon: background = mouse battery state, text = live polling rate ("1k", "4k", "8k", "500")
+/* one icon: colour + bar = main mouse battery, text = live polling rate ("1k", "4k", "8k", "500")
  * or the battery percent when icon_text = 0 */
 static HICON make_icon(const snap_t *s)
 {
+    const dev_view *m = main_mouse(s);
+    int batt = m && m->has_batt ? m->batt : -1;
     COLORREF bg = RGB(97, 97, 97), fg = RGB(255, 255, 255);         /* grey: no mouse, unknown, asleep */
-    if (s->have_mouse && s->batt >= 0 && !s->asleep) {
-        if (s->charging)          bg = RGB(21, 101, 192);
-        else if (s->batt < 20)    bg = RGB(198, 40, 40);
-        else if (s->batt < 50)  { bg = RGB(249, 168, 37); fg = RGB(24, 24, 24); }
+    if (batt >= 0 && !m->asleep) {
+        if (m->charging)          bg = RGB(21, 101, 192);
+        else if (batt < 20)       bg = RGB(198, 40, 40);
+        else if (batt < 50)     { bg = RGB(249, 168, 37); fg = RGB(24, 24, 24); }
         else                      bg = RGB(46, 125, 50);
     }
     WCHAR txt[8];
     if (cfg.icon_text == ICON_TEXT_BATTERY) {
-        if (!s->have_mouse)       wcscpy(txt, L"?");
-        else if (s->batt < 0)     wcscpy(txt, L"\x2013");
-        else                      swprintf(txt, 8, L"%d", s->batt);
+        if (!m)                   wcscpy(txt, L"?");
+        else if (batt < 0)        wcscpy(txt, L"\x2013");
+        else                      swprintf(txt, 8, L"%d", batt);
     } else {
         int hz = icon_rate_hz(s);
         if (hz <= 0)              wcscpy(txt, L"\x2013");
         else if (hz >= 1000)      swprintf(txt, 8, L"%dk", hz / 1000);
         else                      swprintf(txt, 8, L"%d", hz);
     }
-    /* level bar = last known mouse battery (also while asleep); hidden without a mouse */
-    icon_spec spec = { txt, bg, fg, (cfg.icon_bar && s->have_mouse && s->batt >= 0) ? s->batt : -1 };
+    /* level bar = last known battery (also while asleep); hidden without a battery mouse */
+    icon_spec spec = { txt, bg, fg, (cfg.icon_bar && batt >= 0) ? batt : -1 };
     return icon_render(&spec, GetSystemMetrics(SM_CXSMICON));
 }
 
@@ -343,6 +392,19 @@ static const WCHAR *charge_text(int c)
     }
 }
 
+/* "Viper V3 Pro (wireless) · 87 %, charging · 1000 Hz" */
+static void device_line(const dev_view *v, WCHAR *out, int cap)
+{
+    WCHAR name[64], batt[48] = L"", hz[24] = L"";
+    MultiByteToWideChar(CP_UTF8, 0, v->name, -1, name, 64);
+    if (v->asleep)
+        swprintf(batt, 48, v->batt >= 0 ? L" \x00B7 asleep (last %d %%)" : L" \x00B7 asleep / off", v->batt);
+    else if (v->has_batt && v->batt >= 0)
+        swprintf(batt, 48, L" \x00B7 %d %%%ls", v->batt, charge_text(v->charging));
+    if (!v->asleep && v->hz > 0) swprintf(hz, 24, L" \x00B7 %d Hz", v->hz);
+    swprintf(out, cap, L"%ls%ls%ls", name, batt, hz);
+}
+
 static void update_tray(int add)
 {
     snap_t s;
@@ -352,12 +414,14 @@ static void update_tray(int add)
 
     HICON old = g_nid.hIcon;
     g_nid.hIcon = make_icon(&s);
+    const dev_view *m = main_mouse(&s), *k = main_kbd(&s);
     WCHAR line1[64], line2[64], line3[64] = L"";
-    if (!s.have_mouse)        wcscpy(line1, L"Mouse not found");
-    else if (s.batt < 0)      wcscpy(line1, s.asleep ? L"Mouse asleep / off" : L"Mouse battery: reading\x2026");
-    else if (s.asleep)        swprintf(line1, 64, L"Mouse asleep (last %d %%)", s.batt);
-    else                      swprintf(line1, 64, L"Mouse %d %%%ls", s.batt, charge_text(s.charging));
-    swprintf(line2, 64, L"Mouse %d Hz \x00B7 Keyboard %d Hz", s.mouse_hz, s.kbd_hz);
+    if (!m)                         wcscpy(line1, L"No Razer mouse found");
+    else if (!m->has_batt)          swprintf(line1, 64, L"Mouse (wired)");
+    else if (m->batt < 0)           wcscpy(line1, m->asleep ? L"Mouse asleep / off" : L"Mouse battery: reading\x2026");
+    else if (m->asleep)             swprintf(line1, 64, L"Mouse asleep (last %d %%)", m->batt);
+    else                            swprintf(line1, 64, L"Mouse %d %%%ls", m->batt, charge_text(m->charging));
+    swprintf(line2, 64, L"Mouse %d Hz \x00B7 Keyboard %d Hz", m ? m->hz : 0, k ? k->hz : 0);
     if (g_game_active) swprintf(line3, 64, L"\nGame: %hs%ls", g_game, cfg.boost ? L"" : L" (boost off)");
     swprintf(g_nid.szTip, 128, L"%ls\n%ls%ls", line1, line2, line3);
     g_nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP;
@@ -435,11 +499,14 @@ static void autostart_set(int on)
 
 /* ---------------------------------------------------------------- menu */
 
-static HMENU rate_menu(int base, LONG current)
+/* rates offered by at least one device of that kind; all of them if no device is known yet */
+static HMENU rate_menu(int base, LONG current, unsigned offered)
 {
     HMENU m = CreatePopupMenu();
     WCHAR b[32];
+    if (!offered) offered = ~0u;
     for (int i = 0; i < NRATES; i++) {
+        if (!(offered & (1u << i))) continue;
         swprintf(b, 32, L"%d Hz", RATES[i]);
         AppendMenuW(m, MF_STRING | (current == RATES[i] ? MF_CHECKED : 0), base + i, b);
     }
@@ -454,35 +521,39 @@ static void show_menu(void)
     LeaveCriticalSection(&g_cs);
 
     HMENU m = CreatePopupMenu();
-    WCHAR b[128];
-    if (!s.have_mouse)    swprintf(b, 128, L"Mouse not found");
-    else if (s.batt < 0)  swprintf(b, 128, L"Mouse: %ls", s.asleep ? L"asleep / off" : L"\x2013");
-    else                  swprintf(b, 128, L"Mouse battery: %d %%%ls", s.batt, s.asleep ? L" (asleep)" : charge_text(s.charging));
-    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, b);
-    if (g_game_active) swprintf(b, 128, L"Game: %hs \x2192 %ls", g_game, cfg.boost ? L"in-game rates" : L"boost off");
-    else               swprintf(b, 128, L"No game running \x2192 desktop rates");
+    WCHAR b[160];
+    if (!s.n) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"No Razer device found");
+    for (int i = 0; i < s.n; i++) {
+        device_line(&s.dev[i], b, 160);
+        AppendMenuW(m, MF_STRING | MF_GRAYED, 0, b);
+    }
+    if (g_game_active) swprintf(b, 160, L"Game: %hs \x2192 %ls", g_game, cfg.boost ? L"in-game rates" : L"boost off");
+    else               swprintf(b, 160, L"No game running \x2192 desktop rates");
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, b);
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
 
-    UINT mf = s.have_mouse ? 0 : MF_GRAYED, kf = s.have_kbd ? 0 : MF_GRAYED;
-    swprintf(b, 128, L"Mouse desktop rate (%ld Hz)", cfg.mouse_hz);
-    AppendMenuW(m, MF_POPUP | mf, (UINT_PTR)rate_menu(ID_M_DESK, cfg.mouse_hz), b);
-    swprintf(b, 128, L"Mouse in-game rate (%ld Hz)", cfg.mouse_game_hz);
-    AppendMenuW(m, MF_POPUP | mf, (UINT_PTR)rate_menu(ID_M_GAME, cfg.mouse_game_hz), b);
-    swprintf(b, 128, L"Keyboard desktop rate (%ld Hz)", cfg.kbd_hz);
-    AppendMenuW(m, MF_POPUP | kf, (UINT_PTR)rate_menu(ID_K_DESK, cfg.kbd_hz), b);
-    swprintf(b, 128, L"Keyboard in-game rate (%ld Hz)", cfg.kbd_game_hz);
-    AppendMenuW(m, MF_POPUP | kf, (UINT_PTR)rate_menu(ID_K_GAME, cfg.kbd_game_hz), b);
+    int has_mouse = 0, has_kbd = 0;
+    for (int i = 0; i < s.n; i++) { has_mouse |= s.dev[i].kind == RZ_MOUSE && s.dev[i].poll; has_kbd |= s.dev[i].kind == RZ_KEYBOARD && s.dev[i].poll; }
+    UINT mf = has_mouse ? 0 : MF_GRAYED, kf = has_kbd ? 0 : MF_GRAYED;
+    swprintf(b, 160, L"Mouse desktop rate (%ld Hz)", cfg.mouse_hz);
+    AppendMenuW(m, MF_POPUP | mf, (UINT_PTR)rate_menu(ID_M_DESK, cfg.mouse_hz, s.mouse_rates), b);
+    swprintf(b, 160, L"Mouse in-game rate (%ld Hz)", cfg.mouse_game_hz);
+    AppendMenuW(m, MF_POPUP | mf, (UINT_PTR)rate_menu(ID_M_GAME, cfg.mouse_game_hz, s.mouse_rates), b);
+    swprintf(b, 160, L"Keyboard desktop rate (%ld Hz)", cfg.kbd_hz);
+    AppendMenuW(m, MF_POPUP | kf, (UINT_PTR)rate_menu(ID_K_DESK, cfg.kbd_hz, s.kbd_rates), b);
+    swprintf(b, 160, L"Keyboard in-game rate (%ld Hz)", cfg.kbd_game_hz);
+    AppendMenuW(m, MF_POPUP | kf, (UINT_PTR)rate_menu(ID_K_GAME, cfg.kbd_game_hz, s.kbd_rates), b);
     AppendMenuW(m, MF_STRING | (cfg.boost ? MF_CHECKED : 0), ID_BOOST, L"Switch to in-game rates when a game runs");
     AppendMenuW(m, MF_STRING | (cfg.white ? MF_CHECKED : 0), ID_WHITE, L"Keyboard static white");
+    AppendMenuW(m, MF_STRING | (cfg.mouse_off ? MF_CHECKED : 0), ID_MOUSE_OFF, L"Mouse lighting off");
     HMENU ri = CreatePopupMenu();
     AppendMenuW(ri, MF_STRING | (cfg.icon_text == ICON_TEXT_MOUSE ? MF_CHECKED : 0), ID_IT_MOUSE, L"Mouse polling rate");
     AppendMenuW(ri, MF_STRING | (cfg.icon_text == ICON_TEXT_KBD ? MF_CHECKED : 0), ID_IT_KBD, L"Keyboard polling rate");
     AppendMenuW(ri, MF_STRING | (cfg.icon_text == ICON_TEXT_BATTERY ? MF_CHECKED : 0), ID_IT_BATT, L"Battery percent");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)ri, L"Icon text (colour = battery)");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    if (g_games_n >= 0) swprintf(b, 128, L"Game list: %d exe names from NVIDIA driver", g_games_n);
-    else                swprintf(b, 128, L"Game list: NVIDIA driver list not available");
+    if (g_games_n >= 0) swprintf(b, 160, L"Game list: %d exe names from NVIDIA driver + game folders", g_games_n);
+    else                swprintf(b, 160, L"Game list: game folders only (no NVIDIA driver list)");
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, b);
     AppendMenuW(m, MF_STRING, ID_REFRESH, L"Refresh / re-apply");
     AppendMenuW(m, MF_STRING | (autostart_get() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
@@ -515,6 +586,7 @@ static void on_command(int id)
     switch (id) {
     case ID_BOOST:     cfg.boost = !cfg.boost; cfg_save(); tlog("menu: in-game switching %s", cfg.boost ? "on" : "off"); queue(JOB_REFRESH); break;
     case ID_WHITE:     cfg.white = !cfg.white; cfg_save(); queue(JOB_APPLY); break;
+    case ID_MOUSE_OFF: cfg.mouse_off = !cfg.mouse_off; cfg_save(); queue(JOB_APPLY); break;
     case ID_REFRESH:   cfg_load(); games_reload(); queue(JOB_APPLY); break;
     case ID_AUTOSTART: autostart_set(!autostart_get()); break;
     case ID_SETTINGS:  cfg_save(); ShellExecuteW(NULL, L"open", L"notepad.exe", g_ini, NULL, SW_SHOWNORMAL); break;
@@ -548,13 +620,14 @@ static void on_done(void)
         tlog("notice: %ls", s.msg);
         balloon(APP_TITLE, s.msg, s.msg_warn ? NIIF_WARNING : NIIF_INFO);
     }
-    if (s.batt >= 0 && !s.asleep) {
-        if (!s.charging && s.batt <= cfg.low_pct && !g_low_warned) {
+    const dev_view *m = main_mouse(&s);
+    if (m && m->has_batt && m->batt >= 0 && !m->asleep) {
+        if (!m->charging && m->batt <= cfg.low_pct && !g_low_warned) {
             WCHAR t[96];
-            swprintf(t, 96, L"Mouse battery at %d %%. Time to charge.", s.batt);
+            swprintf(t, 96, L"Mouse battery at %d %%. Time to charge.", m->batt);
             balloon(L"Mouse battery low", t, NIIF_WARNING);
             g_low_warned = 1;
-        } else if (s.charging || s.batt > cfg.low_pct + 5) {
+        } else if (m->charging || m->batt > cfg.low_pct + 5) {
             g_low_warned = 0;
         }
     }
@@ -563,13 +636,14 @@ static void on_done(void)
 /* back to desktop rates on exit, so a closed tray never leaves the in-game rate behind */
 static void restore_desktop_rates(void)
 {
-    rz_dev devs[8];
-    int n = rz_find(devs, 8);
+    rz_dev devs[RZ_MAX_DEV];
+    int n = rz_find(devs, RZ_MAX_DEV);
     for (int i = 0; i < n; i++) {
-        LONG desk = devs[i].model->kind == RZ_MOUSE ? cfg.mouse_hz : cfg.kbd_hz;
-        int changed = 0;
-        if (desk > 0 && rz_ensure_poll(&devs[i], RZ_POLL_LIVE, (int)desk, &changed) == RZ_OK && changed)
-            tlog("%s: live polling restored to %ld Hz", devs[i].model->name, desk);
+        LONG desk = desktop_hz(devs[i].kind);
+        int changed = 0, applied = 0;
+        if (desk <= 0 || rz_probe(&devs[i]) != RZ_OK || !devs[i].caps.poll) continue;
+        if (rz_ensure_poll(&devs[i], RZ_POLL_LIVE, (int)desk, &changed, &applied) == RZ_OK && changed)
+            tlog("%s: live polling restored to %d Hz", devs[i].name, applied);
     }
 }
 
