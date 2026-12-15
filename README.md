@@ -2,7 +2,7 @@
 
 # razer-tray
 
-**Everything I used from Razer Synapse, in one ~75 KB Windows tray app.**<br>
+**Everything I used from Razer Synapse, in one ~110 KB Windows tray app.**<br>
 Mouse battery · polling rate per app · static keyboard lighting · no services, no drivers, no cloud.
 
 <img src="docs/img/tray.svg" width="600" alt="The razer-tray icon enlarged: 1k at the desktop, 4k in a game; colour and bar show the mouse battery">
@@ -15,7 +15,7 @@ Mouse battery · polling rate per app · static keyboard lighting · no services
 |---|---|---|
 | Processes | 13 (Electron + services) | 1 |
 | RAM | ~800 MB | ~7 MB (mostly the NVIDIA game list) |
-| Disk | ~1.8 GB incl. caches | ~125 KB (tray + CLI) |
+| Disk | ~1.8 GB incl. caches | ~200 KB (tray + CLI) |
 | Services / kernel drivers | 2 / 3 | none |
 | Network | Razer cloud, account | none |
 | In-game polling | rewrites flash on every game start | volatile live slot, no flash wear |
