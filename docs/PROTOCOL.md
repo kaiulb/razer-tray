@@ -21,6 +21,9 @@ sequenceDiagram
 ```
 
 - Feature report, report id 0, 90-byte payload → 91-byte buffer.
+- One transaction at a time: a second process polling the same device can read back the other's
+  response. razer-tray and razerctl share the named mutex `Global\RazerTray.HID` (current user only,
+  3 s wait) around send + read back.
 - Control collection = the HID collection with `FeatureReportByteLength == 91`:
   Viper V3 Pro on `MI_00` (mouse collection), Huntsman V2 TKL on `MI_03` (consumer control).
   Keyboard and mouse collections are held exclusively by Windows; open them with access `0`,

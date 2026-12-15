@@ -58,6 +58,8 @@ const char *rz_strerr(int rc);
 
 int rz_path_pid(const wchar_t *path);         /* USB PID from a "VID_1532&PID_xxxx" path (any case), -1 if not Razer */
 
+/* One transaction: send, wait, read back. Serialized across threads and processes (razer-tray and
+ * razerctl share the named mutex Global\RazerTray.HID). */
 int rz_cmd(const rz_dev *d, uint8_t size, uint8_t cls, uint8_t id,
            const uint8_t *args, int nargs, uint8_t *resp /* 80 bytes or NULL */);
 int rz_cmd_ex(const rz_dev *d, uint8_t size, uint8_t cls, uint8_t id,

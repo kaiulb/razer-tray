@@ -1,6 +1,7 @@
 /* razer.c - discovery and HID transport (Windows); commands are in razer_proto.c. See razer.h. */
 #include <windows.h>
 #include "razer.h"
+#include <sddl.h>
 #include <setupapi.h>
 #include <cfgmgr32.h>
 #include <hidsdi.h>
@@ -168,12 +169,62 @@ int rz_find(rz_dev *out, int max)
 
 /* ------------------------------------------------------------------ transport */
 
+/* One transaction at a time per machine. razer-tray and razerctl talk to the same devices; without
+ * the lock one process can read back the response to the other's command. Global namespace, so a
+ * razerctl in another session (SSH) takes part too. */
+#define LOCK_NAME    L"Global\\RazerTray.HID"
+#define LOCK_WAIT_MS 3000                     /* longer than one transaction (3 sends x 0.9 s) */
+
+static SRWLOCK g_srw = SRWLOCK_INIT;          /* this process: threads, and the lock state below */
+static HANDLE g_lock;                         /* named mutex, NULL if unavailable */
+static int g_lock_tried, g_locked;
 static volatile LONG g_tid = 0;
 
-int rz_cmd_ex(const rz_dev *d, uint8_t size, uint8_t cls, uint8_t id,
-              const uint8_t *args, int nargs, uint8_t *resp, int *resp_size)
+/* Full access for the current user only: elevated and normal processes of that user share the lock,
+ * other users cannot hold it (theirs fails to open and runs unlocked, as before). */
+static HANDLE lock_create(void)
 {
-    if (!d || nargs < 0 || nargs > 80) return RZ_E_ARG;
+    HANDLE tok, h = NULL;
+    union { TOKEN_USER u; BYTE raw[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } tu;
+    DWORD len;
+    wchar_t *sid = NULL, sddl[256];
+    PSECURITY_DESCRIPTOR sd = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return NULL;
+    if (GetTokenInformation(tok, TokenUser, &tu, sizeof tu, &len) && ConvertSidToStringSidW(tu.u.User.Sid, &sid)) {
+        swprintf(sddl, 256, L"D:P(A;;GA;;;%ls)", sid);
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL)) {
+            SECURITY_ATTRIBUTES sa = { sizeof sa, sd, FALSE };
+            h = CreateMutexExW(&sa, LOCK_NAME, 0, SYNCHRONIZE | MUTEX_MODIFY_STATE);
+            LocalFree(sd);
+        }
+        LocalFree(sid);
+    }
+    CloseHandle(tok);
+    if (!h && rz_verbose) fprintf(stderr, "  HID lock unavailable (error %lu), running unlocked\n", GetLastError());
+    return h;
+}
+
+static void lock(void)
+{
+    AcquireSRWLockExclusive(&g_srw);
+    if (!g_lock_tried) { g_lock = lock_create(); g_lock_tried = 1; }
+    g_locked = 0;
+    if (!g_lock) return;
+    DWORD w = WaitForSingleObject(g_lock, LOCK_WAIT_MS);
+    if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) g_locked = 1;   /* abandoned: the holder exited */
+    else if (rz_verbose) fprintf(stderr, "  HID lock busy for %d ms, going ahead\n", LOCK_WAIT_MS);
+}
+
+static void unlock(void)
+{
+    if (g_locked) ReleaseMutex(g_lock);
+    g_locked = 0;
+    ReleaseSRWLockExclusive(&g_srw);
+}
+
+static int transact(const rz_dev *d, uint8_t size, uint8_t cls, uint8_t id,
+                    const uint8_t *args, int nargs, uint8_t *resp, int *resp_size)
+{
     HANDLE h = CreateFileW(d->path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return RZ_E_OPEN;
     /* adaptive waits: wired devices answer within a few ms, dongles need 20-40 ms */
@@ -217,5 +268,15 @@ int rz_cmd_ex(const rz_dev *d, uint8_t size, uint8_t cls, uint8_t id,
         if (!resend) { if (rc == RZ_E_NORESP) rc = RZ_ST_BUSY; break; }
     }
     CloseHandle(h);
+    return rc;
+}
+
+int rz_cmd_ex(const rz_dev *d, uint8_t size, uint8_t cls, uint8_t id,
+              const uint8_t *args, int nargs, uint8_t *resp, int *resp_size)
+{
+    if (!d || nargs < 0 || nargs > 80) return RZ_E_ARG;
+    lock();
+    int rc = transact(d, size, cls, id, args, nargs, resp, resp_size);
+    unlock();
     return rc;
 }
