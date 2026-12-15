@@ -13,7 +13,7 @@ int  gl_has(const gl_list *x, const char *s);
 
 /* basename, lowercase (ASCII), UTF-8; returns 0 unless it ends in .exe */
 int  gl_exe_key(const wchar_t *path, char *out, int cap);
-/* exe names separated by ',', ';' or ' '; entries that are no .exe are skipped */
+/* exe names separated by ',' or ';' ("Hollow Knight.exe, b.exe"); entries that are no .exe are skipped */
 void gl_add_csv(gl_list *x, const wchar_t *csv);
 /* built-in names that NVIDIA lists but are no games (system, launchers, browsers, tools) */
 void gl_add_deny(gl_list *x);

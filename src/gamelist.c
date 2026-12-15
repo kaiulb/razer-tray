@@ -126,9 +126,9 @@ void gl_add_csv(gl_list *x, const wchar_t *csv)
     wchar_t buf[2048], *ctx = NULL;
     wcsncpy(buf, csv, 2047);
     buf[2047] = 0;
-    for (wchar_t *t = wcstok(buf, L",; ", &ctx); t; t = wcstok(NULL, L",; ", &ctx)) {
+    for (wchar_t *t = wcstok(buf, L",;", &ctx); t; t = wcstok(NULL, L",;", &ctx)) {
         char k[512];
-        if (gl_exe_key(t, k, sizeof k)) gl_push(x, k);
+        if (gl_exe_key(trim(t), k, sizeof k)) gl_push(x, k);
     }
 }
 
