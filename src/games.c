@@ -178,6 +178,11 @@ static int has_window(DWORD pid)
 
 int games_scan_ex(char *name, int cap, const char **why, int flags)
 {
+    DWORD fg = 0;   /* GS_FOREGROUND: only the process that owns the foreground window */
+    if (flags & GS_FOREGROUND) {
+        HWND w = GetForegroundWindow();
+        if (!w || !GetWindowThreadProcessId(w, &fg) || !fg) return 0;
+    }
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return 0;
     PROCESSENTRY32W pe = { .dwSize = sizeof pe };
@@ -187,6 +192,7 @@ int games_scan_ex(char *name, int cap, const char **why, int flags)
     for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe)) {
         char k[512];
         const char *reason;
+        if (fg && pe.th32ProcessID != fg) continue;
         if (!gl_exe_key(pe.szExeFile, k, sizeof k)) continue;
         if (!(flags & GS_ANY_SESSION) && (!ProcessIdToSessionId(pe.th32ProcessID, &sess) || sess != mysess)) continue;
         if (gl_has(&g_add, k)) {
@@ -196,7 +202,7 @@ int games_scan_ex(char *name, int cap, const char **why, int flags)
             int drs = gl_has(&g_drs, k);
             int pf = path_flags(pe.th32ProcessID, k);
             if (!(pf & P_OK) || !(drs || (pf & P_LIB))) continue;
-            if (!(flags & GS_NO_WINDOW) && !has_window(pe.th32ProcessID)) continue;
+            if (!(flags & (GS_NO_WINDOW | GS_FOREGROUND)) && !has_window(pe.th32ProcessID)) continue;
             reason = drs ? "NVIDIA list" : "game folder";
         }
         snprintf(name, cap, "%s", k);
