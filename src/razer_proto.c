@@ -197,9 +197,12 @@ int rz_ensure_poll(const rz_dev *d, int slot, int hz, int *changed, int *applied
     int want = rz_poll_fit(d, hz);
     if ((rc = rz_get_poll(d, slot, &cur)) == RZ_OK && cur == want) { if (applied) *applied = cur; return RZ_OK; }
     if (rc == RZ_ST_TIMEOUT) return rc;
+    if (rc != RZ_OK) cur = 0;
     /* try the wanted rate, then lower ones (an 8000 Hz setting on a 4000 Hz receiver is rejected) */
     for (int i = n - 1; i >= 0; i--) {
         if (rates[i] > want) continue;
+        /* the higher rates were rejected and this one is already set: nothing to write */
+        if (rates[i] == cur) { if (applied) *applied = cur; return RZ_OK; }
         rc = rz_set_poll(d, slot, rates[i]);
         if (rc == RZ_OK) { *changed = 1; if (applied) *applied = rates[i]; return RZ_OK; }
         if (rc != RZ_ST_FAIL && rc != RZ_ST_UNSUPPORTED) return rc;
