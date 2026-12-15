@@ -2,7 +2,8 @@
 
 Command bytes and names come from the device command tables of **Razer Synapse 4.0.896** (Windows,
 December 2026) for the Viper V3 Pro and the Huntsman V2 TKL. Verified against the real devices with
-`razerctl`.
+`razerctl`. The report format and many of these commands are also documented by
+[OpenRazer](https://github.com/openrazer/openrazer), the open-source Linux driver.
 
 Synapse product ids are the decimal USB PIDs: `192` = `1532:00C0` Viper V3 Pro wired,
 `193` = `1532:00C1` Viper V3 Pro via HyperSpeed dongle, `619` = `1532:026B` Huntsman V2 TKL.
