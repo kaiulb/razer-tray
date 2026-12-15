@@ -57,6 +57,8 @@ sequenceDiagram
 | Get Chroma Effect | `50 0F 82` | `[1, region]` → `[profile, region, effect, flags, rate, nColors, r, g, b …]` |
 | Set Chroma Effect | `09 0F 02` | `[1, region, effect, 0, 0, 1, r, g, b]` · effect `0` off `1` static `3` spectrum |
 | Get / Set Chroma Brightness | `03 0F 84` / `03 0F 04` | `[1, region (, 0…255)]` |
+| Get / Set Profile Active DPI Setting | `07 04 85` / `07 04 05` | `[slot]` → `[slot, X, Y, Z]`, 16-bit big-endian each; set `[slot, X, Y, 0, 0]` |
+| Get / Set Profile DPI Class Data (DPI stages) | `50 04 86` / `50 04 06` | `[slot]` → `[slot, active, n, (stage id, X, Y, Z) × n]`, 7 bytes per stage, active 1-based; set size = 3 + 7·n |
 | Get Chroma Region ID List | `50 0F 80` | → 5-byte entries `[zone, update rate, data type, columns, rows]` × n (n = size / 5) |
 | Get / Set Device Polling Period (older devices) | `01 00 85` / `01 00 05` | `[code]` · `01`=1000 `02`=500 `08`=125 Hz, no slots |
 | Get / Set LED State (older devices) | `03 03 80` / `03 03 00` | `[1, led (, 0/1)]` |

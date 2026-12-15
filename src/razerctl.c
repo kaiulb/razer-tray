@@ -20,6 +20,8 @@ static void usage(void)
          "  white <dev> [percent]             static white on every lighting zone, only writes what differs\n"
          "  off <dev>                         lighting off on every zone\n"
          "  mode <dev> <normal|driver>        device mode (Synapse uses driver = 3)\n"
+         "  dpi <dev> [x[,y]] [live]          show or set the current DPI (stored slot unless \"live\")\n"
+         "  stages <dev> [active [v1,v2,...]] show or set DPI stages (active stage is 1-based)\n"
          "  raw <dev> <size> <class> <id> [args...]   hex bytes, prints the response\n"
          "  games                             running game (+ every candidate with -v)\n"
          "  version                           print the version\n"
@@ -80,6 +82,16 @@ static int cmd_list(rz_dev *devs, int n)
     return 0;
 }
 
+static void print_stages(const rz_dev *d)
+{
+    rz_stages st;
+    int rc = rz_get_stages(d, 1, &st);
+    if (rc != RZ_OK) { printf("  DPI stages    %s (%d)\n", rz_strerr(rc), rc); return; }
+    printf("  DPI stages   ");
+    for (int i = 0; i < st.n; i++) printf(" %s%d%s", i + 1 == st.active ? "[" : "", st.x[i], i + 1 == st.active ? "]" : "");
+    printf("   (active %d of %d)\n", st.active, st.n);
+}
+
 static void show_rc(const char *what, int rc) { printf("  %-13s %s (%d)\n", what, rz_strerr(rc), rc); }
 
 static void print_zones(const char *label, uint32_t mask)
@@ -125,6 +137,15 @@ static int cmd_status(rz_dev *devs, int n)
             }
         }
         if (d->caps.leds) print_zones("LED zones", d->caps.leds);
+        if (d->caps.dpi) {
+            int x, y, lx, ly;
+            if (rz_get_dpi(d, 1, &x, &y) == RZ_OK) {
+                printf("  DPI           %d x %d stored", x, y);
+                if (rz_get_dpi(d, 0, &lx, &ly) == RZ_OK) printf(", %d x %d live", lx, ly);
+                printf("\n");
+            }
+        }
+        if (d->caps.stages) print_stages(d);
     }
     return 0;
 }
@@ -171,6 +192,38 @@ int main(int argc, char **argv)
     } else if (!strcmp(cmd, "off")) {
         rc = rz_ensure_off(d, &changed);
         if (rc == RZ_OK) printf("%s: lighting %s\n", d->name, !rz_has_lighting(d) ? "none to switch off" : changed ? "switched off" : "already off");
+    } else if (!strcmp(cmd, "dpi")) {
+        int x = 0, y = 0;
+        if (ai >= argc) {
+            rc = rz_get_dpi(d, 1, &x, &y);
+            if (rc == RZ_OK) printf("%s: %d x %d DPI (stored)\n", d->name, x, y);
+        } else {
+            x = atoi(argv[ai]);
+            const char *comma = strchr(argv[ai], ',');
+            y = comma ? atoi(comma + 1) : x;
+            int slot = (ai + 1 < argc && !_stricmp(argv[ai + 1], "live")) ? 0 : 1;
+            rc = rz_set_dpi(d, slot, x, y);
+            if (rc == RZ_OK) printf("%s: %d x %d DPI set (%s)\n", d->name, x, y, slot ? "stored" : "live");
+        }
+    } else if (!strcmp(cmd, "stages")) {
+        rz_stages st;
+        if ((rc = rz_get_stages(d, 1, &st)) == RZ_OK && ai < argc) {
+            st.active = atoi(argv[ai]);
+            if (ai + 1 < argc) {                     /* new values */
+                char buf[128];
+                snprintf(buf, sizeof buf, "%s", argv[ai + 1]);
+                st.n = 0;
+                for (char *tok = strtok(buf, ","); tok && st.n < RZ_MAX_STAGES; tok = strtok(NULL, ",")) {
+                    st.id[st.n] = (uint8_t)(st.n + 1);
+                    st.x[st.n] = st.y[st.n] = (uint16_t)atoi(tok);
+                    st.n++;
+                }
+            }
+            rc = rz_set_stages(d, 1, &st);
+            if (rc == RZ_OK && d->caps.dpi && st.active >= 1 && st.active <= st.n)
+                rz_set_dpi(d, 1, st.x[st.active - 1], st.y[st.active - 1]);
+        }
+        if (rc == RZ_OK) print_stages(d);
     } else if (!strcmp(cmd, "mode") && ai < argc) {
         rc = rz_set_mode(d, !_stricmp(argv[ai], "driver") ? 3 : !_stricmp(argv[ai], "normal") ? 0 : atoi(argv[ai]));
         if (rc == RZ_OK) printf("%s: mode %s\n", d->name, argv[ai]);

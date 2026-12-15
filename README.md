@@ -26,6 +26,7 @@ Mouse battery · polling rate per app · static keyboard lighting · no services
 
 - **One tray icon**: colour and level bar = mouse battery, text = the polling rate in use right now. Anti-aliased, crisp at any display scale. Percent in the tooltip, one warning at 15 %.
 - **Desktop and in-game rates** per device, 125–8000 Hz, switched automatically.
+- **DPI:** pick one of the mouse's own DPI stages from the menu (the DPI button keeps working), or set the stages in the ini.
 - **Game detection** from the NVIDIA driver's profile list plus game library folders (Steam, Epic, GOG, Xbox, EA, Ubisoft, Riot): no game service, no process logging.
 - **Works with other Razer mice and keyboards**: devices are detected and probed automatically (see [Devices](#devices)).
 - **Static white keyboards, mice with lighting off**, stored on the devices.
@@ -93,6 +94,7 @@ keyboard_game_hz=8000
 game_boost=1           ; switch to the in-game rates while a game runs
 keyboard_static_white=1
 mouse_lighting_off=1
+mouse_dpi_stages=400,800,1600,3200,6400
 icon_text=1            ; 1 mouse rate, 2 keyboard rate, 0 battery %
 [games]
 add=mygame.exe
@@ -109,6 +111,8 @@ razerctl status                    probe every device: features, polling (live/s
 razerctl poll mouse 8000 [live]    set a rate (stored slot unless "live"; legacy devices 125/500/1000)
 razerctl white keyboard 100        static white on every zone, percent brightness
 razerctl off mouse                 lighting off on every zone
+razerctl dpi mouse 1600            show or set the current DPI
+razerctl stages mouse 3 400,800,1600,3200   set DPI stages, active stage 3
 razerctl -v games                  running game + why each candidate does (not) count
 razerctl raw "#0" 02 07 80 00      any command, hex (devices: mouse, keyboard, USB product id, #index)
 ```
@@ -132,6 +136,7 @@ flowchart LR
 |---|---|---|
 | Polling | 8K command (125–8000 Hz, live + stored slot) or the older command (125/500/1000 Hz); unsupported rates fall back to the next lower one | 8K command |
 | Battery | any device that answers the battery command; the icon follows the main mouse | Viper V3 Pro |
+| DPI | DPI stages (switched by the mouse's DPI button) or a single DPI value | not yet |
 | Lighting | Chroma zones from the device's own zone list, or older per-LED zones; keyboards static white, mice off | Chroma zones |
 | Several devices | menu lists every device with battery and rate; rates apply per kind | 1 mouse + 1 keyboard |
 

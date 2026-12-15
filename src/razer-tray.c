@@ -29,12 +29,15 @@ enum { TIMER_POLL = 1, TIMER_APPLY = 2, TIMER_GAMES = 3, TIMER_PROMOTE = 4 };
 enum {
     ID_M_DESK = 100, ID_M_GAME = 120, ID_K_DESK = 140, ID_K_GAME = 160,
     ID_WHITE = 300, ID_BOOST, ID_REFRESH, ID_AUTOSTART, ID_SETTINGS, ID_EXIT,
-    ID_IT_BATT, ID_IT_MOUSE, ID_IT_KBD, ID_MOUSE_OFF
+    ID_IT_BATT, ID_IT_MOUSE, ID_IT_KBD, ID_MOUSE_OFF,
+    ID_STAGE = 400, ID_DPI = 420
 };
 enum { ICON_TEXT_BATTERY = 0, ICON_TEXT_MOUSE = 1, ICON_TEXT_KBD = 2 };
 enum { JOB_REFRESH = 1, JOB_APPLY = 2, JOB_QUIT = 4 };
 
 static const int RATES[] = { 125, 500, 1000, 2000, 4000, 8000 };
+static const int DPI_PRESETS[] = { 400, 800, 1200, 1600, 3200, 6400 };   /* mice without DPI stages */
+#define NDPI ((int)(sizeof DPI_PRESETS / sizeof *DPI_PRESETS))
 #define NRATES ((int)(sizeof RATES / sizeof *RATES))
 
 static struct {
@@ -44,6 +47,8 @@ static struct {
     int interval_s, low_pct, scan_s;
     int icon_text;                             /* icon text: 1 mouse rate, 2 keyboard rate, 0 battery % */
     int icon_bar;                              /* battery level bar under the text */
+    volatile LONG mouse_dpi;                   /* mice without stages: DPI to keep, 0 = leave */
+    WCHAR mouse_stages[128];                   /* e.g. "400,800,1600,3200,6400", empty = leave */
     WCHAR games_add[1024], games_ignore[1024], games_paths[1024];
 } cfg;
 
@@ -52,6 +57,7 @@ typedef struct {
     char name[64];
     rz_kind kind;
     int probed, asleep, has_batt, batt, charging, poll, hz, lights;   /* batt -1 = never read, hz 0 = unknown */
+    int dpi, st_n, st_active, st_x[RZ_MAX_STAGES];                    /* dpi 0 = unknown, st_n 0 = no stages */
 } dev_view;
 
 typedef struct {
@@ -67,6 +73,7 @@ static CRITICAL_SECTION g_cs;
 static snap_t g_snap = { .mouse = -1, .kbd = -1 };
 static HANDLE g_wake, g_thread;
 static volatile LONG g_jobs, g_game_active, g_synapse;   /* g_synapse: Razer Synapse is running */
+static volatile LONG g_req_stage;                        /* DPI stage picked in the menu (1-based), 0 = none */
 static char g_game[128];
 static HWND g_hwnd;
 static NOTIFYICONDATAW g_nid;
@@ -128,6 +135,8 @@ static void cfg_load(void)
     cfg.scan_s        = ini_int(L"game_scan_s", 3);
     cfg.icon_text     = ini_int(L"icon_text", ICON_TEXT_MOUSE);
     cfg.icon_bar      = ini_int(L"icon_battery_bar", 1);
+    cfg.mouse_dpi     = ini_int(L"mouse_dpi", 0);
+    GetPrivateProfileStringW(L"settings", L"mouse_dpi_stages", L"", cfg.mouse_stages, 128, g_ini);
     GetPrivateProfileStringW(L"games", L"add", L"", cfg.games_add, 1024, g_ini);
     GetPrivateProfileStringW(L"games", L"ignore", L"", cfg.games_ignore, 1024, g_ini);
     GetPrivateProfileStringW(L"games", L"paths", L"", cfg.games_paths, 1024, g_ini);
@@ -151,6 +160,8 @@ static void cfg_save(void)
     ini_put(L"game_scan_s", cfg.scan_s);
     ini_put(L"icon_text", cfg.icon_text);
     ini_put(L"icon_battery_bar", cfg.icon_bar);
+    ini_put(L"mouse_dpi", cfg.mouse_dpi);
+    WritePrivateProfileStringW(L"settings", L"mouse_dpi_stages", cfg.mouse_stages, g_ini);
     WritePrivateProfileStringW(L"games", L"add", cfg.games_add, g_ini);
     WritePrivateProfileStringW(L"games", L"ignore", cfg.games_ignore, g_ini);
     WritePrivateProfileStringW(L"games", L"paths", cfg.games_paths, g_ini);
@@ -180,6 +191,20 @@ static int desired_live(rz_kind k)
     return (int)(g_game_active && cfg.boost && game > 0 ? game : desk);
 }
 
+/* "400,800,1600" -> up to RZ_MAX_STAGES values (100..65535); returns the count */
+static int parse_stages(const WCHAR *csv, int *out)
+{
+    WCHAR buf[128], *ctx = NULL;
+    int n = 0;
+    wcsncpy(buf, csv, 127);
+    buf[127] = 0;
+    for (WCHAR *tok = wcstok(buf, L",; ", &ctx); tok && n < RZ_MAX_STAGES; tok = wcstok(NULL, L",; ", &ctx)) {
+        int v = _wtoi(tok);
+        if (v >= 100 && v <= 65535) out[n++] = v;
+    }
+    return n;
+}
+
 /* One-time setup per device connection: normal mode, lighting, stored desktop rate.
  * Returns 1 when done (success or permanent error), 0 to retry later (wireless device asleep). */
 static int setup_device(const rz_dev *d, snap_t *s)
@@ -203,6 +228,31 @@ static int setup_device(const rz_dev *d, snap_t *s)
         }
         if (rc == RZ_ST_TIMEOUT) return 0;
         if (rc != RZ_OK) set_msg(s, 1, L"%hs: lighting failed: %hs", d->name, rz_strerr(rc));
+    }
+    if (d->kind == RZ_MOUSE) {
+        int want[RZ_MAX_STAGES], nw = parse_stages(cfg.mouse_stages, want);
+        if (nw > 0 && d->caps.stages) {
+            rz_stages st;
+            if ((rc = rz_get_stages(d, RZ_POLL_STORED, &st)) == RZ_ST_TIMEOUT) return 0;
+            int same = rc == RZ_OK && st.n == nw;
+            for (int i = 0; same && i < nw; i++) same = st.x[i] == want[i] && st.y[i] == want[i];
+            if (!same) {   /* keep the stage the DPI button selected, if it still exists */
+                rz_stages ns = { .active = rc == RZ_OK && st.active >= 1 && st.active <= nw ? st.active : 1, .n = nw };
+                for (int i = 0; i < nw; i++) { ns.id[i] = (uint8_t)(i + 1); ns.x[i] = ns.y[i] = (uint16_t)want[i]; }
+                rc = rz_set_stages(d, RZ_POLL_STORED, &ns);
+                if (rc == RZ_OK && d->caps.dpi) rz_set_dpi(d, RZ_POLL_STORED, want[ns.active - 1], want[ns.active - 1]);
+                if (rc == RZ_OK) { tlog("%s: DPI stages -> %ls (active %d)", d->name, cfg.mouse_stages, ns.active); any = 1; }
+                else set_msg(s, 1, L"%hs: DPI stages failed: %hs", d->name, rz_strerr(rc));
+            }
+        } else if (cfg.mouse_dpi > 0 && d->caps.dpi && !d->caps.stages) {
+            int x = 0, y = 0;
+            if ((rc = rz_get_dpi(d, RZ_POLL_STORED, &x, &y)) == RZ_ST_TIMEOUT) return 0;
+            if (rc != RZ_OK || x != cfg.mouse_dpi || y != cfg.mouse_dpi) {
+                rc = rz_set_dpi(d, RZ_POLL_STORED, (int)cfg.mouse_dpi, (int)cfg.mouse_dpi);
+                if (rc == RZ_OK) { tlog("%s: DPI -> %ld", d->name, cfg.mouse_dpi); any = 1; }
+                else set_msg(s, 1, L"%hs: DPI %ld failed: %hs", d->name, cfg.mouse_dpi, rz_strerr(rc));
+            }
+        }
     }
     LONG desk = desktop_hz(d->kind);
     if (desk > 0 && d->caps.poll) {
@@ -250,6 +300,7 @@ static DWORD WINAPI worker(LPVOID unused)
         if (jobs & JOB_QUIT) break;
 
         snap_t s = { .mouse = -1, .kbd = -1 };
+        LONG req_stage = InterlockedExchange(&g_req_stage, 0);
         rz_dev cur[RZ_MAX_DEV];
         int setup[RZ_MAX_DEV] = {0}, n = rz_find(cur, RZ_MAX_DEV);
         s.n = n;
@@ -292,6 +343,22 @@ static DWORD WINAPI worker(LPVOID unused)
             }
             if (!setup[i]) setup[i] = setup_device(d, &s);
             if (d->caps.poll) v->hz = sync_live(d, &s);
+
+            if (d->kind == RZ_MOUSE && d->caps.stages) {
+                rz_stages st;
+                if (rz_get_stages(d, RZ_POLL_STORED, &st) == RZ_OK) {
+                    if (req_stage > 0 && req_stage <= st.n && st.active != req_stage) {   /* one-shot, like the DPI button */
+                        st.active = (int)req_stage;
+                        int rc = rz_set_stages(d, RZ_POLL_STORED, &st);
+                        if (rc == RZ_OK && d->caps.dpi) rz_set_dpi(d, RZ_POLL_STORED, st.x[st.active - 1], st.y[st.active - 1]);
+                        tlog("%s: DPI stage %d (%d DPI): %s", d->name, st.active, st.x[st.active - 1], rz_strerr(rc));
+                    }
+                    v->st_n = st.n;
+                    v->st_active = st.active;
+                    for (int k = 0; k < st.n; k++) v->st_x[k] = st.x[k];
+                }
+            }
+            if (d->caps.dpi) { int x = 0, y = 0; if (rz_get_dpi(d, RZ_POLL_STORED, &x, &y) == RZ_OK) v->dpi = x; }
         }
 
         /* main mouse: first one with a battery (awake preferred), else first mouse; main keyboard: first */
@@ -435,14 +502,15 @@ static const WCHAR *charge_text(int c)
 /* "Viper V3 Pro (wireless) · 87 %, charging · 1000 Hz" */
 static void device_line(const dev_view *v, WCHAR *out, int cap)
 {
-    WCHAR name[64], batt[48] = L"", hz[24] = L"";
+    WCHAR name[64], batt[48] = L"", hz[24] = L"", dpi[24] = L"";
     MultiByteToWideChar(CP_UTF8, 0, v->name, -1, name, 64);
     if (v->asleep)
         swprintf(batt, 48, v->batt >= 0 ? L" \x00B7 asleep (last %d %%)" : L" \x00B7 asleep / off", v->batt);
     else if (v->has_batt && v->batt >= 0)
         swprintf(batt, 48, L" \x00B7 %d %%%ls", v->batt, charge_text(v->charging));
     if (!v->asleep && v->hz > 0) swprintf(hz, 24, L" \x00B7 %d Hz", v->hz);
-    swprintf(out, cap, L"%ls%ls%ls", name, batt, hz);
+    if (!v->asleep && v->dpi > 0) swprintf(dpi, 24, L" \x00B7 %d DPI", v->dpi);
+    swprintf(out, cap, L"%ls%ls%ls%ls", name, batt, hz, dpi);
 }
 
 static void update_tray(int add)
@@ -461,7 +529,8 @@ static void update_tray(int add)
     else if (m->batt < 0)           wcscpy(line1, m->asleep ? L"Mouse asleep / off" : L"Mouse battery: reading\x2026");
     else if (m->asleep)             swprintf(line1, 64, L"Mouse asleep (last %d %%)", m->batt);
     else                            swprintf(line1, 64, L"Mouse %d %%%ls", m->batt, charge_text(m->charging));
-    swprintf(line2, 64, L"Mouse %d Hz \x00B7 Keyboard %d Hz", m ? m->hz : 0, k ? k->hz : 0);
+    if (m && m->dpi > 0) swprintf(line2, 64, L"Mouse %d Hz, %d DPI \x00B7 Keyboard %d Hz", m->hz, m->dpi, k ? k->hz : 0);
+    else swprintf(line2, 64, L"Mouse %d Hz \x00B7 Keyboard %d Hz", m ? m->hz : 0, k ? k->hz : 0);
     if (g_game_active) swprintf(line3, 64, L"\nGame: %hs%ls", g_game, cfg.boost ? L"" : L" (boost off)");
     swprintf(g_nid.szTip, 128, L"%ls\n%ls%ls", line1, line2, line3);
     g_nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP;
@@ -584,6 +653,21 @@ static void show_menu(void)
     AppendMenuW(m, MF_POPUP | kf, (UINT_PTR)rate_menu(ID_K_DESK, cfg.kbd_hz, s.kbd_rates), b);
     swprintf(b, 160, L"Keyboard in-game rate (%ld Hz)", cfg.kbd_game_hz);
     AppendMenuW(m, MF_POPUP | kf, (UINT_PTR)rate_menu(ID_K_GAME, cfg.kbd_game_hz, s.kbd_rates), b);
+    const dev_view *mm = main_mouse(&s);
+    HMENU dm = CreatePopupMenu();
+    if (mm && mm->st_n > 0) {
+        for (int i = 0; i < mm->st_n; i++) {
+            swprintf(b, 160, L"Stage %d: %d DPI", i + 1, mm->st_x[i]);
+            AppendMenuW(dm, MF_STRING | (mm->st_active == i + 1 ? MF_CHECKED : 0), ID_STAGE + i, b);
+        }
+    } else {
+        for (int i = 0; i < NDPI; i++) {
+            swprintf(b, 160, L"%d DPI", DPI_PRESETS[i]);
+            AppendMenuW(dm, MF_STRING | (cfg.mouse_dpi == DPI_PRESETS[i] ? MF_CHECKED : 0), ID_DPI + i, b);
+        }
+    }
+    if (mm && mm->dpi > 0) swprintf(b, 160, L"Mouse DPI (%d)", mm->dpi); else wcscpy(b, L"Mouse DPI");
+    AppendMenuW(m, MF_POPUP | (mm && (mm->st_n > 0 || mm->dpi > 0) ? 0 : MF_GRAYED), (UINT_PTR)dm, b);
     AppendMenuW(m, MF_STRING | (cfg.boost ? MF_CHECKED : 0), ID_BOOST, L"Switch to in-game rates when a game runs");
     AppendMenuW(m, MF_STRING | (cfg.white ? MF_CHECKED : 0), ID_WHITE, L"Keyboard static white");
     AppendMenuW(m, MF_STRING | (cfg.mouse_off ? MF_CHECKED : 0), ID_MOUSE_OFF, L"Mouse lighting off");
@@ -616,6 +700,19 @@ static void on_command(int id)
         { ID_M_DESK, &cfg.mouse_hz, "mouse desktop" }, { ID_M_GAME, &cfg.mouse_game_hz, "mouse in-game" },
         { ID_K_DESK, &cfg.kbd_hz, "keyboard desktop" }, { ID_K_GAME, &cfg.kbd_game_hz, "keyboard in-game" },
     };
+    if (id >= ID_STAGE && id < ID_STAGE + RZ_MAX_STAGES) {   /* switch the active stage once, like the DPI button */
+        InterlockedExchange(&g_req_stage, id - ID_STAGE + 1);
+        tlog("menu: DPI stage %d", id - ID_STAGE + 1);
+        queue(JOB_REFRESH);
+        return;
+    }
+    if (id >= ID_DPI && id < ID_DPI + NDPI) {
+        cfg.mouse_dpi = DPI_PRESETS[id - ID_DPI];
+        cfg_save();
+        tlog("menu: mouse DPI %ld", cfg.mouse_dpi);
+        queue(JOB_APPLY);
+        return;
+    }
     for (int r = 0; r < 4; r++) {
         if (id >= rates[r].base && id < rates[r].base + NRATES) {
             *rates[r].field = RATES[id - rates[r].base];

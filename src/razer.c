@@ -310,6 +310,10 @@ int rz_probe(rz_dev *d)
     int sz = 0;
     if (rz_cmd_ex(d, 0x50, 0x0F, 0x80, NULL, 0, r, &sz) == RZ_OK)
         for (int i = 0; i + 4 < sz && i + 4 < 80; i += 5) if (r[i] < 32) c.regions |= 1u << r[i];
+    int x, y;
+    rz_stages st;
+    c.dpi = rz_get_dpi(d, RZ_POLL_STORED, &x, &y) == RZ_OK && x > 0;
+    c.stages = rz_get_stages(d, RZ_POLL_STORED, &st) == RZ_OK && st.n > 0;
     if (!c.regions)
         for (size_t i = 0; i < sizeof LEGACY_LED_IDS / sizeof *LEGACY_LED_IDS; i++) {
             uint8_t a[2] = { 1, (uint8_t)LEGACY_LED_IDS[i] };
@@ -407,6 +411,55 @@ int rz_ensure_poll(const rz_dev *d, int slot, int hz, int *changed, int *applied
         if (rc != RZ_ST_FAIL && rc != RZ_ST_UNSUPPORTED) return rc;
     }
     return rc;
+}
+
+/* ------------------------------------------------------------------ DPI */
+
+int rz_get_dpi(const rz_dev *d, int slot, int *x, int *y)
+{
+    uint8_t a[1] = { (uint8_t)slot }, r[80];
+    int rc = rz_cmd(d, 0x07, 0x04, 0x85, a, 1, r);      /* Get Profile Active DPI Setting */
+    if (rc == RZ_OK) { *x = r[1] << 8 | r[2]; *y = r[3] << 8 | r[4]; }   /* [slot, X, Y, Z] big-endian */
+    return rc;
+}
+
+int rz_set_dpi(const rz_dev *d, int slot, int x, int y)
+{
+    if (x < 50 || y < 50 || x > 65535 || y > 65535) return RZ_E_ARG;
+    uint8_t a[7] = { (uint8_t)slot, (uint8_t)(x >> 8), (uint8_t)x, (uint8_t)(y >> 8), (uint8_t)y, 0, 0 };
+    return rz_cmd(d, 0x07, 0x04, 0x05, a, 7, NULL);     /* Set Profile Active DPI Setting */
+}
+
+int rz_get_stages(const rz_dev *d, int slot, rz_stages *s)
+{
+    uint8_t a[1] = { (uint8_t)slot }, r[80];
+    int sz = 0, rc = rz_cmd_ex(d, 0x50, 0x04, 0x86, a, 1, r, &sz);     /* Get Profile DPI Class Data */
+    if (rc != RZ_OK) return rc;
+    /* [slot, active stage, count, (stage id, X, Y, Z) x count], 7 bytes per stage */
+    memset(s, 0, sizeof *s);
+    s->active = r[1];
+    s->n = r[2] > RZ_MAX_STAGES ? RZ_MAX_STAGES : r[2];
+    for (int i = 0; i < s->n && 3 + i * 7 + 4 < 80; i++) {
+        const uint8_t *e = r + 3 + i * 7;
+        s->id[i] = e[0];
+        s->x[i] = (uint16_t)(e[1] << 8 | e[2]);
+        s->y[i] = (uint16_t)(e[3] << 8 | e[4]);
+    }
+    return RZ_OK;
+}
+
+int rz_set_stages(const rz_dev *d, int slot, const rz_stages *s)
+{
+    if (s->n < 1 || s->n > RZ_MAX_STAGES || s->active < 1 || s->active > s->n) return RZ_E_ARG;
+    uint8_t a[80] = { (uint8_t)slot, (uint8_t)s->active, (uint8_t)s->n };
+    for (int i = 0; i < s->n; i++) {
+        uint8_t *e = a + 3 + i * 7;
+        e[0] = s->id[i] ? s->id[i] : (uint8_t)(i + 1);
+        e[1] = (uint8_t)(s->x[i] >> 8); e[2] = (uint8_t)s->x[i];
+        e[3] = (uint8_t)(s->y[i] >> 8); e[4] = (uint8_t)s->y[i];
+    }
+    int n = 3 + 7 * s->n;
+    return rz_cmd_ex(d, (uint8_t)n, 0x04, 0x06, a, n, NULL, NULL);   /* Set Profile DPI Class Data */
 }
 
 /* ------------------------------------------------------------------ lighting */

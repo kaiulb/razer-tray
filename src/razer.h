@@ -27,7 +27,17 @@ typedef struct {
     int poll;              /* RZ_POLL_* */
     uint32_t regions;      /* Chroma zones (class 0x0F) from Get Chroma Region ID List, bit = zone id */
     uint32_t leds;         /* older LED zones (class 0x03) answering Get LED State, bit = LED id */
+    int dpi;               /* answers Get Profile Active DPI Setting */
+    int stages;            /* answers Get Profile DPI Class Data (DPI stages, switched by the DPI button) */
 } rz_caps;
+
+#define RZ_MAX_STAGES 5
+typedef struct {
+    int active;                        /* 1-based active stage */
+    int n;                             /* number of stages */
+    uint8_t id[RZ_MAX_STAGES];
+    uint16_t x[RZ_MAX_STAGES], y[RZ_MAX_STAGES];
+} rz_stages;
 
 typedef struct {
     uint16_t pid;
@@ -75,6 +85,12 @@ int rz_poll_fit(const rz_dev *d, int hz);                   /* best supported ra
 int rz_poll_supported(int hz);                              /* any known rate */
 /* Set only if it differs; falls back to lower rates if the device rejects one. *applied = rate now set. */
 int rz_ensure_poll(const rz_dev *d, int slot, int hz, int *changed, int *applied);
+
+/* DPI. slot 1 = stored (Synapse default), 0 = live. */
+int rz_get_dpi(const rz_dev *d, int slot, int *x, int *y);
+int rz_set_dpi(const rz_dev *d, int slot, int x, int y);
+int rz_get_stages(const rz_dev *d, int slot, rz_stages *s);
+int rz_set_stages(const rz_dev *d, int slot, const rz_stages *s);
 
 /* Lighting on every zone the device reports, writing only what differs. */
 int rz_ensure_static(const rz_dev *d, uint8_t r, uint8_t g, uint8_t b, int b255, int *changed);
