@@ -175,10 +175,13 @@ int rz_find(rz_dev *out, int max)
 #define LOCK_NAME    L"Global\\RazerTray.HID"
 #define LOCK_WAIT_MS 3000                     /* longer than one transaction (3 sends x 0.9 s) */
 
-static SRWLOCK g_srw = SRWLOCK_INIT;          /* this process: threads, and the lock state below */
+static SRWLOCK g_srw = SRWLOCK_INIT;          /* this process: guards everything below */
 static HANDLE g_lock;                         /* named mutex, NULL if unavailable */
 static int g_lock_tried, g_locked;
 static volatile LONG g_tid = 0;
+
+/* open device handles, reused until rz_close(): probing sends dozens of commands per device */
+static struct { wchar_t path[512]; HANDLE h; } g_open[RZ_MAX_DEV];
 
 /* Full access for the current user only: elevated and normal processes of that user share the lock,
  * other users cannot hold it (theirs fails to open and runs unlocked, as before). */
@@ -222,11 +225,46 @@ static void unlock(void)
     ReleaseSRWLockExclusive(&g_srw);
 }
 
+static void close_all(void)
+{
+    for (int i = 0; i < RZ_MAX_DEV; i++)
+        if (g_open[i].h) { CloseHandle(g_open[i].h); g_open[i].h = NULL; }
+}
+
+static HANDLE dev_open(const rz_dev *d)
+{
+    int slot = -1;
+    for (int i = 0; i < RZ_MAX_DEV; i++) {
+        if (g_open[i].h && !wcscmp(g_open[i].path, d->path)) return g_open[i].h;
+        if (!g_open[i].h && slot < 0) slot = i;
+    }
+    HANDLE h = CreateFileW(d->path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    if (slot < 0) { close_all(); slot = 0; }
+    memcpy(g_open[slot].path, d->path, sizeof g_open[slot].path);
+    g_open[slot].h = h;
+    return h;
+}
+
+/* after an I/O error: the handle may belong to a device that was unplugged or resumed */
+static void dev_drop(HANDLE h)
+{
+    for (int i = 0; i < RZ_MAX_DEV; i++)
+        if (g_open[i].h == h) { CloseHandle(h); g_open[i].h = NULL; }
+}
+
+void rz_close(void)
+{
+    AcquireSRWLockExclusive(&g_srw);
+    close_all();
+    ReleaseSRWLockExclusive(&g_srw);
+}
+
 static int transact(const rz_dev *d, uint8_t size, uint8_t cls, uint8_t id,
                     const uint8_t *args, int nargs, uint8_t *resp, int *resp_size)
 {
-    HANDLE h = CreateFileW(d->path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-    if (h == INVALID_HANDLE_VALUE) return RZ_E_OPEN;
+    HANDLE h = dev_open(d);
+    if (!h) return RZ_E_OPEN;
     /* adaptive waits: wired devices answer within a few ms, dongles need 20-40 ms */
     static const DWORD waits[] = { 2, 3, 5, 8, 12, 20 };
     int rc = RZ_E_NORESP;
@@ -240,7 +278,13 @@ static int transact(const rz_dev *d, uint8_t size, uint8_t cls, uint8_t id,
             for (int i = 0; i < nargs && i < 12; i++) fprintf(stderr, " %02X", args[i]);
             fprintf(stderr, "\n");
         }
-        if (!HidD_SetFeature(h, req, REPORT_LEN)) { rc = RZ_E_IO; Sleep(10); continue; }
+        if (!HidD_SetFeature(h, req, REPORT_LEN)) {
+            rc = RZ_E_IO;
+            dev_drop(h);                                  /* stale handle: reopen for the next send */
+            Sleep(10);
+            if (!(h = dev_open(d))) return RZ_E_OPEN;
+            continue;
+        }
 
         int resend = 0;
         DWORD waited = 0;
@@ -262,12 +306,11 @@ static int transact(const rz_dev *d, uint8_t size, uint8_t cls, uint8_t id,
             rc = rsp[1] == RZ_ST_OK ? RZ_OK : rsp[1];
             if (resp) memcpy(resp, rsp + 9, 80);
             if (resp_size) *resp_size = rsp[6];
-            CloseHandle(h);
             return rc;
         }
         if (!resend) { if (rc == RZ_E_NORESP) rc = RZ_ST_BUSY; break; }
     }
-    CloseHandle(h);
+    if (rc == RZ_E_IO) dev_drop(h);
     return rc;
 }
 

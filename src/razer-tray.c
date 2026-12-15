@@ -293,6 +293,7 @@ static DWORD WINAPI worker(LPVOID unused)
             if (!setup[i]) setup[i] = setup_device(d, &s);
             if (d->caps.poll) v->hz = sync_live(d, &s);
         }
+        rz_close();                                  /* no device handles held between cycles */
 
         /* main mouse: first one with a battery (awake preferred), else first mouse; main keyboard: first */
         for (int i = 0; i < n; i++) {
@@ -691,6 +692,7 @@ static void restore_desktop_rates(void)
         if (rz_ensure_poll(&devs[i], RZ_POLL_LIVE, (int)desk, &changed, &applied) == RZ_OK && changed)
             tlog("%s: live polling restored to %d Hz", devs[i].name, applied);
     }
+    rz_close();
 }
 
 /* ---------------------------------------------------------------- window */
