@@ -2,7 +2,7 @@
 
 # razer-tray
 
-**Everything I used from Razer Synapse, in one 55 KB Windows tray app.**<br>
+**Everything I used from Razer Synapse, in one ~75 KB Windows tray app.**<br>
 Mouse battery · polling rate per app · static keyboard lighting · no services, no drivers, no cloud.
 
 <img src="docs/img/tray.svg" width="600" alt="The razer-tray icon in the Windows 11 taskbar: blue with a full battery bar because the mouse is charging, 1k at the desktop, 4k in a game">
@@ -14,8 +14,8 @@ Mouse battery · polling rate per app · static keyboard lighting · no services
 | | Razer Synapse 4 | razer-tray |
 |---|---|---|
 | Processes | 13 (Electron + services) | 1 |
-| RAM | ~800 MB | ~3.5 MB |
-| Disk | ~1.8 GB incl. caches | 96 KB (tray + CLI) |
+| RAM | ~800 MB | ~7 MB (mostly the NVIDIA game list) |
+| Disk | ~1.8 GB incl. caches | ~125 KB (tray + CLI) |
 | Services / kernel drivers | 2 / 3 | none |
 | Network | Razer cloud, account | none |
 | In-game polling | rewrites flash on every game start | volatile live slot, no flash wear |
@@ -64,22 +64,24 @@ Add games, folders or exclusions in the ini; `razerctl -v games` shows why a pro
 
 ## Install
 
-```sh
-./build.sh                       # macOS/Linux with mingw-w64 → bin/
-```
+1. Download `razer-tray.exe` and `razerctl.exe` from [Releases](../../releases) and check them against
+   `SHA256SUMS`, or build them yourself with `./build.sh` (mingw-w64; Windows/MSYS2 notes in the script).
+   The exes are not code-signed, so SmartScreen may ask: *More info → Run anyway*.
+2. Put both in a folder, e.g. `C:\Program Files\RazerTray\`, and run `razer-tray.exe --autostart` once.
+   It starts and adds itself to autostart (menu: *Start with Windows*).
+3. Close Razer Synapse. While Synapse runs, razer-tray only shows status and changes nothing.
 
-```powershell
-# on Windows: copy bin\razer-tray.exe and bin\razerctl.exe to C:\Program Files\RazerTray\, then
-& "C:\Program Files\RazerTray\razer-tray.exe" --autostart    # starts and adds itself to autostart
+**Uninstall:** untick *Start with Windows*, *Exit*, delete the two exes and `%APPDATA%\RazerTray`.
 
-# Synapse must not run alongside. To remove it completely (elevated, dry run first):
-.\scripts\remove-synapse.ps1
-.\scripts\remove-synapse.ps1 -Apply
-```
+**Removing Synapse** (optional): `scripts\remove-synapse.ps1` in an elevated PowerShell. It is
+**experimental**: it removes all Razer software, services and drivers, also for Razer products that
+still need Synapse. Run it without arguments first (dry run); `-Apply` asks for confirmation.
 
 ## Configure
 
-Right-click the tray icon for rates, game switching, lighting and autostart.
+Out of the box razer-tray only reads: battery, polling rates and running games. Static white, mouse
+lighting off and in-game rates are opt-in. Right-click the tray icon for rates, game switching,
+lighting and autostart.
 Everything else lives in `%APPDATA%\RazerTray\razer-tray.ini` ([example](razer-tray.example.ini)):
 
 ```ini
@@ -88,6 +90,9 @@ mouse_hz=1000          ; desktop
 mouse_game_hz=4000     ; in game
 keyboard_hz=1000
 keyboard_game_hz=8000
+game_boost=1           ; switch to the in-game rates while a game runs
+keyboard_static_white=1
+mouse_lighting_off=1
 icon_text=1            ; 1 mouse rate, 2 keyboard rate, 0 battery %
 [games]
 add=mygame.exe
@@ -137,3 +142,18 @@ device protocols are not supported. Protocol details: [docs/PROTOCOL.md](docs/PR
 
 Not included: Snap Tap. The Huntsman V2 TKL has no firmware support; Synapse emulated it through
 its drivers. Options are in [docs/PROTOCOL.md](docs/PROTOCOL.md#snap-tap-not-implemented).
+
+## Safety & privacy
+
+- No input injection: razer-tray sends the devices' own settings commands (HID feature reports) and
+  reads the NVIDIA profile list. Keystrokes and mouse movement are never touched.
+- Device writes: polling rate, lighting and device mode, only what differs and only for what you
+  switched on. In-game rates use the volatile live slot where the device has one.
+- No network, no telemetry, no account. The log (`%APPDATA%\RazerTray\razer-tray.log`, max 256 KB)
+  holds device names, rates and the names of detected games, and stays on your PC.
+
+## License & credits
+
+MIT, see [LICENSE](LICENSE). NVAPI function IDs and structure layouts follow NVIDIA's public NVAPI
+headers (MIT). Razer, Synapse and Chroma are trademarks of Razer Inc., NVIDIA is a trademark of NVIDIA
+Corporation; this project is not affiliated with either.
