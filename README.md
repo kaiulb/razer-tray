@@ -5,7 +5,7 @@
 **Everything I used from Razer Synapse, in one ~75 KB Windows tray app.**<br>
 Mouse battery · polling rate per app · static keyboard lighting · no services, no drivers, no cloud.
 
-<img src="docs/img/tray.svg" width="600" alt="The razer-tray icon in the Windows 11 taskbar: blue with a full battery bar because the mouse is charging, 1k at the desktop, 4k in a game">
+<img src="docs/img/tray.svg" width="600" alt="The razer-tray icon enlarged: 1k at the desktop, 4k in a game; colour and bar show the mouse battery">
 
 </div>
 
