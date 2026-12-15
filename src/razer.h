@@ -56,6 +56,8 @@ int rz_find(rz_dev *out, int max);            /* all controllable devices, mice 
 const char *rz_kind_name(rz_kind k);
 const char *rz_strerr(int rc);
 
+int rz_path_pid(const wchar_t *path);         /* USB PID from a "VID_1532&PID_xxxx" path (any case), -1 if not Razer */
+
 int rz_cmd(const rz_dev *d, uint8_t size, uint8_t cls, uint8_t id,
            const uint8_t *args, int nargs, uint8_t *resp /* 80 bytes or NULL */);
 int rz_cmd_ex(const rz_dev *d, uint8_t size, uint8_t cls, uint8_t id,

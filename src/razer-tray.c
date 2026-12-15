@@ -722,7 +722,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DEVICECHANGE:
         if (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) {
             DEV_BROADCAST_DEVICEINTERFACE_W *b = (DEV_BROADCAST_DEVICEINTERFACE_W *)lp;
-            if (b && b->dbcc_devicetype == DBT_DEVTYP_DEVICEINTERFACE && wcsstr(b->dbcc_name, L"1532"))
+            if (b && b->dbcc_devicetype == DBT_DEVTYP_DEVICEINTERFACE && rz_path_pid(b->dbcc_name) >= 0)
                 SetTimer(h, TIMER_APPLY, 1500, NULL);   /* debounce the burst of interfaces */
         }
         return TRUE;

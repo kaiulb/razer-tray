@@ -65,11 +65,11 @@ static int collect(hidcoll *out, int max)
         for (k = 0; det.d.DevicePath[k] && k < 511; k++) low[k] = towlower(det.d.DevicePath[k]);
         low[k] = 0;
         if (wcsncmp(low, L"\\\\?\\hid#", 8) != 0) continue;     /* skips Razer's RZVIRTUAL collections */
-        const wchar_t *v = wcsstr(low, L"vid_1532&pid_");
-        if (!v) continue;
+        int pid = rz_path_pid(low);
+        if (pid < 0) continue;
         hidcoll *c = &out[n];
         memset(c, 0, sizeof *c);
-        c->pid = (uint16_t)wcstoul(v + 13, NULL, 16);
+        c->pid = (uint16_t)pid;
         const wchar_t *m = wcsstr(low, L"&mi_");
         c->mi = m ? (int)wcstoul(m + 4, NULL, 16) : -1;
         wcsncpy(c->path, det.d.DevicePath, 511);

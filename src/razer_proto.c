@@ -2,6 +2,7 @@
  * through rz_cmd_ex (razer.c), so tests/unit.c runs this file against a simulated device. */
 #include "razer.h"
 #include <string.h>
+#include <wctype.h>
 
 const char *rz_kind_name(rz_kind k) { return k == RZ_MOUSE ? "mouse" : k == RZ_KEYBOARD ? "keyboard" : "other"; }
 
@@ -40,6 +41,21 @@ void rz_report(uint8_t req[RZ_REPORT_LEN], uint8_t tid, uint8_t size, uint8_t cl
     req[8] = id;
     if (args && nargs > 0) memcpy(req + 9, args, nargs > 80 ? 80 : (size_t)nargs);
     req[89] = rz_crc(req);
+}
+
+int rz_path_pid(const wchar_t *path)
+{
+    static const wchar_t key[] = L"vid_1532&pid_";
+    for (const wchar_t *p = path; p && *p; p++) {
+        size_t k = 0;
+        while (key[k] && (wchar_t)towlower((wint_t)p[k]) == key[k]) k++;
+        if (key[k]) continue;
+        int pid = 0, digits = 0;
+        for (const wchar_t *h = p + k; digits < 4 && iswxdigit((wint_t)*h); h++, digits++)
+            pid = pid * 16 + (*h <= L'9' ? *h - L'0' : (int)towlower((wint_t)*h) - L'a' + 10);
+        return digits ? pid : -1;
+    }
+    return -1;
 }
 
 /* ------------------------------------------------------------------ basic commands */
