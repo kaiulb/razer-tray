@@ -17,6 +17,8 @@
 #include "razer.h"
 #include "games.h"
 #include "icon.h"
+#include "version.h"
+#include <tlhelp32.h>
 
 #define APP_TITLE   L"Razer Tray"
 #define RUN_VALUE   L"RazerTray"
@@ -64,7 +66,7 @@ typedef struct {
 static CRITICAL_SECTION g_cs;
 static snap_t g_snap = { .mouse = -1, .kbd = -1 };
 static HANDLE g_wake, g_thread;
-static volatile LONG g_jobs, g_game_active;
+static volatile LONG g_jobs, g_game_active, g_synapse;   /* g_synapse: Razer Synapse is running */
 static char g_game[128];
 static HWND g_hwnd;
 static NOTIFYICONDATAW g_nid;
@@ -117,10 +119,10 @@ static void cfg_load(void)
     cfg.kbd_hz        = ini_int(L"keyboard_hz", -1);
     cfg.mouse_game_hz = ini_int(L"mouse_game_hz", 4000);
     cfg.kbd_game_hz   = ini_int(L"keyboard_game_hz", 4000);
-    cfg.boost         = ini_int(L"game_boost", 1);
-    cfg.white         = ini_int(L"keyboard_static_white", 1);
+    cfg.boost         = ini_int(L"game_boost", 0);
+    cfg.white         = ini_int(L"keyboard_static_white", 0);
     cfg.bright_pct    = ini_int(L"keyboard_brightness", 100);
-    cfg.mouse_off     = ini_int(L"mouse_lighting_off", 1);
+    cfg.mouse_off     = ini_int(L"mouse_lighting_off", 0);
     cfg.interval_s    = ini_int(L"battery_interval_s", 60);
     cfg.low_pct       = ini_int(L"low_battery_pct", 15);
     cfg.scan_s        = ini_int(L"game_scan_s", 3);
@@ -279,9 +281,14 @@ static DWORD WINAPI worker(LPVOID unused)
             }
             /* first run: adopt the rates the devices already use */
             int hz = 0;
-            if (d->caps.poll && desktop_hz(d->kind) < 0 && rz_get_poll(d, RZ_POLL_STORED, &hz) == RZ_OK && hz > 0) {
+            if (!g_synapse && d->caps.poll && desktop_hz(d->kind) < 0 && rz_get_poll(d, RZ_POLL_STORED, &hz) == RZ_OK && hz > 0) {
                 if (d->kind == RZ_MOUSE) cfg.mouse_hz = hz;
                 else if (d->kind == RZ_KEYBOARD) cfg.kbd_hz = hz;
+            }
+            if (g_synapse) {                         /* Synapse owns the devices: read only */
+                setup[i] = 0;
+                if (d->caps.poll && rz_get_poll(d, RZ_POLL_LIVE, &hz) == RZ_OK) v->hz = hz;
+                continue;
             }
             if (!setup[i]) setup[i] = setup_device(d, &s);
             if (d->caps.poll) v->hz = sync_live(d, &s);
@@ -317,6 +324,39 @@ static void queue(LONG job)
 }
 
 /* ---------------------------------------------------------------- game watcher (UI thread) */
+
+static void balloon(const WCHAR *title, const WCHAR *text, DWORD flags);
+
+/* Synapse 4 (RazerAppEngine), Synapse 3 and Synapse 2 put devices into driver mode and rewrite
+ * lighting and polling; with both running they fight. */
+static int synapse_running(void)
+{
+    static const WCHAR *const names[] = { L"razerappengine.exe", L"razer synapse 3.exe", L"razer synapse service.exe",
+                                          L"razer synapse.exe", L"rzsynapse.exe" };
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W pe = { .dwSize = sizeof pe };
+    int found = 0;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
+        for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (!_wcsicmp(pe.szExeFile, names[i])) found = 1;
+    CloseHandle(snap);
+    return found;
+}
+
+static void synapse_tick(void)
+{
+    int now = synapse_running();
+    if (now == (int)g_synapse) return;
+    InterlockedExchange(&g_synapse, now);
+    if (now) {
+        tlog("Razer Synapse is running: device settings paused");
+        balloon(APP_TITLE, L"Razer Synapse is running. razer-tray only shows status and leaves your devices alone until Synapse is closed.", NIIF_INFO);
+        queue(JOB_REFRESH);
+    } else {
+        tlog("Razer Synapse closed: applying settings");
+        queue(JOB_APPLY);
+    }
+}
 
 static void game_tick(void)
 {
@@ -527,6 +567,7 @@ static void show_menu(void)
         device_line(&s.dev[i], b, 160);
         AppendMenuW(m, MF_STRING | MF_GRAYED, 0, b);
     }
+    if (g_synapse) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Razer Synapse is running \x2192 settings paused");
     if (g_game_active) swprintf(b, 160, L"Game: %hs \x2192 %ls", g_game, cfg.boost ? L"in-game rates" : L"boost off");
     else               swprintf(b, 160, L"No game running \x2192 desktop rates");
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, b);
@@ -558,6 +599,7 @@ static void show_menu(void)
     AppendMenuW(m, MF_STRING, ID_REFRESH, L"Refresh / re-apply");
     AppendMenuW(m, MF_STRING | (autostart_get() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
     AppendMenuW(m, MF_STRING, ID_SETTINGS, L"Open settings file");
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"razer-tray " RT_VERSION_STR);
     AppendMenuW(m, MF_STRING, ID_EXIT, L"Exit");
 
     POINT pt;
@@ -616,9 +658,13 @@ static void on_done(void)
         saved_k = cfg.kbd_hz;
     }
     update_tray(0);
-    if (s.msg[0]) {
+    static WCHAR last_msg[256];
+    if (s.msg[0] && wcscmp(s.msg, last_msg)) {
         tlog("notice: %ls", s.msg);
         balloon(APP_TITLE, s.msg, s.msg_warn ? NIIF_WARNING : NIIF_INFO);
+        wcscpy(last_msg, s.msg);
+    } else if (!s.msg[0]) {
+        last_msg[0] = 0;
     }
     const dev_view *m = main_mouse(&s);
     if (m && m->has_batt && m->batt >= 0 && !m->asleep) {
@@ -669,7 +715,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_TIMER:
         if (wp == TIMER_APPLY) { KillTimer(h, TIMER_APPLY); queue(JOB_APPLY); }
-        else if (wp == TIMER_GAMES) game_tick();
+        else if (wp == TIMER_GAMES) { synapse_tick(); game_tick(); }
         else if (wp == TIMER_PROMOTE) { KillTimer(h, TIMER_PROMOTE); promote_icons(); }
         else queue(JOB_REFRESH);
         return 0;
@@ -707,7 +753,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 
     paths_init();
     cfg_load();
-    tlog("start %ls", cmdline && *cmdline ? cmdline : L"");
+    tlog("start v%s %ls", RT_VERSION_STR, cmdline && *cmdline ? cmdline : L"");
     if (cmdline && wcsstr(cmdline, L"--autostart")) autostart_set(1);
     games_reload();
 
@@ -731,6 +777,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     update_tray(1);
     SetTimer(g_hwnd, TIMER_PROMOTE, 3000, NULL);
 
+    InterlockedExchange(&g_synapse, synapse_running());
+    if (g_synapse) tlog("Razer Synapse is running: device settings paused");
     g_thread = CreateThread(NULL, 0, worker, NULL, 0, NULL);
     game_tick();                                 /* a game already running at start counts after 2 scans */
     queue(JOB_APPLY);

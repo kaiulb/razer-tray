@@ -1,8 +1,14 @@
 <#
 .SYNOPSIS
-  Silently uninstall Razer Synapse 4 and remove everything it leaves behind.
+  Silently uninstall Razer Synapse 4 and remove everything it leaves behind.  EXPERIMENTAL.
 .DESCRIPTION
-  Dry run by default: prints what it would do. Pass -Apply to change the system. Run elevated.
+  WARNING: this removes ALL Razer software, services and drivers on the PC, also for Razer products
+  that still need Synapse (headsets, Chroma accessories, laptops). The steps were tested one by one on
+  one PC with Synapse 4.0.896; the script as a whole has only been run as a dry run.
+  Synapse 3 and older use different installers and are not handled.
+
+  Dry run by default: prints what it would do. Pass -Apply to change the system (asks to type REMOVE,
+  or add -Yes). Run elevated.
 
   1. stop Synapse processes
   2. run the component uninstallers silently (RazerInstaller.exe /silent only spawns them and exits)
@@ -13,8 +19,12 @@
   .\remove-synapse.ps1          # dry run
   .\remove-synapse.ps1 -Apply
 #>
-param([switch]$Apply)
+param([switch]$Apply, [switch]$Yes)
 $ErrorActionPreference = 'Continue'
+if ($Apply -and -not $Yes) {
+  Write-Warning 'This removes all Razer software, services and drivers (experimental, see the header).'
+  if ((Read-Host 'Type REMOVE to continue') -cne 'REMOVE') { 'Aborted, nothing changed.'; exit 1 }
+}
 function Do-It([string]$what, [scriptblock]$action) {
   if ($Apply) { "  [do]   $what"; & $action } else { "  [plan] $what" }
 }

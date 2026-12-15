@@ -1,0 +1,3 @@
+#define RT_NAME "razer-tray"
+#define RT_DESC "razer-tray - Razer mouse battery, polling rate and lighting in the tray"
+#include "version.rc"

@@ -1,6 +1,7 @@
 /* razerctl - console tool for razer-tray: list/probe devices, test commands, script settings. */
 #include "razer.h"
 #include "games.h"
+#include "version.h"
 #include <setupapi.h>
 #include <hidsdi.h>
 #include <hidpi.h>
@@ -12,7 +13,7 @@
 
 static void usage(void)
 {
-    puts("razerctl [-v|-vv] <command>\n"
+    puts("razerctl " RT_VERSION_STR " [-v|-vv] <command>\n"
          "  list                              detected devices (kind, USB id, control interface)\n"
          "  status                            probe every device: firmware, features, polling, battery, lighting\n"
          "  poll <dev> <hz> [live]            set polling rate (stored slot unless \"live\"; legacy devices: 125/500/1000)\n"
@@ -21,6 +22,7 @@ static void usage(void)
          "  mode <dev> <normal|driver>        device mode (Synapse uses driver = 3)\n"
          "  raw <dev> <size> <class> <id> [args...]   hex bytes, prints the response\n"
          "  games                             running game (+ every candidate with -v)\n"
+         "  version                           print the version\n"
          "<dev> = mouse | keyboard | 4-digit hex USB product id | #index from 'list'\n"
          "exit code: 0 ok, 1 device error, 2 usage");
 }
@@ -130,7 +132,7 @@ static int cmd_status(rz_dev *devs, int n)
 int main(int argc, char **argv)
 {
     int ai = 1;
-    while (ai < argc && argv[ai][0] == '-') {
+    while (ai < argc && argv[ai][0] == '-' && strcmp(argv[ai], "--version")) {
         if (!strcmp(argv[ai], "-v")) rz_verbose = 1;
         else if (!strcmp(argv[ai], "-vv")) rz_verbose = 2;
         else { usage(); return 2; }
@@ -138,6 +140,7 @@ int main(int argc, char **argv)
     }
     if (ai >= argc) { usage(); return 2; }
     const char *cmd = argv[ai++];
+    if (!strcmp(cmd, "version") || !strcmp(cmd, "--version")) { puts("razerctl " RT_VERSION_STR); return 0; }
     if (!strcmp(cmd, "games")) return cmd_games();
 
     rz_dev devs[RZ_MAX_DEV];

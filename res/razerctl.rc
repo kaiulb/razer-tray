@@ -1,0 +1,3 @@
+#define RT_NAME "razerctl"
+#define RT_DESC "razerctl - console tool for razer-tray"
+#include "version.rc"
