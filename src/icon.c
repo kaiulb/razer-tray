@@ -96,7 +96,7 @@ void icon_render_bgra(const icon_spec *s, int size, uint32_t *out)
     const double n = size, r = n * 0.28;
     const int bar = s->bar_pct >= 0;
     /* layout: text box and optional level bar */
-    double bar_h = bar ? (n >= 24 ? 3 : 2) : 0, bar_y = n - n * 0.10 - bar_h;
+    double bar_h = bar ? (n < 24 ? 2 : n * 0.11) : 0, bar_y = n - n * 0.10 - bar_h;   /* 2 px in the tray, proportional when large */
     double bar_x0 = n * 0.17, bar_x1 = n - n * 0.17;
     double tcx = n / 2.0, tcy = bar ? bar_y / 2.0 + 0.3 : n / 2.0;
     double tbw = n * 0.84, tbh = bar ? n * 0.55 : n * 0.62;
@@ -107,7 +107,7 @@ void icon_render_bgra(const icon_spec *s, int size, uint32_t *out)
     double br = GetRValue(s->bg), bgc = GetGValue(s->bg), bb = GetBValue(s->bg);
     double fr = GetRValue(s->fg), fgc = GetGValue(s->fg), fb = GetBValue(s->fg);
     int light_text = (fr + fgc + fb) > 384;
-    double shadow_y = n >= 24 ? 1.0 : 0.75;
+    double shadow_y = n < 24 ? 0.75 : n * 0.035;
 
     for (int y = 0; y < size; y++) {
         /* vertical gradient: 14 % lighter at the top, 12 % darker at the bottom */
