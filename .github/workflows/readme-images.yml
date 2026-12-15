@@ -1,0 +1,41 @@
+name: readme-images
+
+# Renders the README images with the real icon renderer (GDI + Bahnschrift) on Windows.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install mingw-w64
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - name: Build
+        run: ./build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: iconpreview
+          path: bin/tools/iconpreview.exe
+
+  render:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: iconpreview
+          path: tool
+      - name: Render
+        shell: pwsh
+        run: |
+          "Bahnschrift installed: " + (Test-Path "$env:WINDIR\Fonts\bahnschrift.ttf")
+          .\tool\iconpreview.exe hero.bmp hero
+          .\tool\iconpreview.exe legend.bmp readme 2
+          Get-ChildItem *.bmp | Format-Table Name, Length
+      - uses: actions/upload-artifact@v7
+        with:
+          name: readme-images
+          path: "*.bmp"

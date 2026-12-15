@@ -1,6 +1,8 @@
 /* iconpreview - render all tray icon states at 16/20/24/32 px, with and without battery bar,
  * zoomed 4x (nearest neighbour) on dark and light taskbar backgrounds, into a 24-bit BMP.
- * usage: iconpreview out.bmp */
+ * usage: iconpreview out.bmp            all states and sizes
+ *        iconpreview out.bmp readme [2] README legend (optionally at 2x)
+ *        iconpreview out.bmp hero       README top image (192 px badges) */
 #include "../src/icon.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,41 +26,66 @@ static const int sizes[4] = { 16, 20, 24, 32 };
 
 static int write_bmp(const char *outp, const unsigned char *img, int W, int H);
 
-/* "readme" mode: the legend image for the README, badges at 56 px on the panel colour */
-static int readme(const char *outp)
+static void blend(unsigned char *img, int W, int ox, int oy, const uint32_t *px, int sz)
 {
-    enum { W = 640, H = 250, SZ = 56 };
-    static unsigned char img[W * H * 3];
+    for (int y = 0; y < sz; y++)
+        for (int x = 0; x < sz; x++) {
+            uint32_t v = px[y * sz + x];
+            double a = (v >> 24) / 255.0;
+            unsigned char *p = img + ((size_t)(oy + y) * W + ox + x) * 3;
+            p[0] = (unsigned char)(p[0] * (1 - a) + (v & 0xFF) * a);
+            p[1] = (unsigned char)(p[1] * (1 - a) + ((v >> 8) & 0xFF) * a);
+            p[2] = (unsigned char)(p[2] * (1 - a) + ((v >> 16) & 0xFF) * a);
+        }
+}
+
+/* "readme" mode: legend image for the README, badges at 56 px x scale on the panel colour */
+static int readme(const char *outp, int scale)
+{
+    int W = 640 * scale, H = 250 * scale, SZ = 56 * scale;
+    unsigned char *img = malloc((size_t)W * H * 3);
+    uint32_t *px = malloc((size_t)SZ * SZ * 4);
     for (int i = 0; i < W * H * 3; i++) img[i] = 0x1c;
     const st row1[5] = { { L"1k", RGB(46,125,50), RGB(255,255,255), 87 }, { L"1k", RGB(249,168,37), RGB(24,24,24), 34 },
                          { L"1k", RGB(198,40,40), RGB(255,255,255), 12 }, { L"1k", RGB(21,101,192), RGB(255,255,255), 100 },
                          { L"1k", RGB(97,97,97), RGB(255,255,255), 62 } };
     const st row2[4] = { { L"1k", RGB(46,125,50), RGB(255,255,255), 87 }, { L"4k", RGB(46,125,50), RGB(255,255,255), 87 },
                          { L"8k", RGB(46,125,50), RGB(255,255,255), 87 }, { L"500", RGB(46,125,50), RGB(255,255,255), 87 } };
-    static uint32_t px[SZ * SZ];
     for (int r = 0; r < 2; r++)
         for (int i = 0; i < (r ? 4 : 5); i++) {
             const st *e = r ? &row2[i] : &row1[i];
-            icon_spec s = { e->t, e->bg, e->fg, e->pct };
-            icon_render_bgra(&s, SZ, px);
-            int ox = 170 + i * 84, oy = r ? 136 : 26;
-            for (int y = 0; y < SZ; y++)
-                for (int x = 0; x < SZ; x++) {
-                    uint32_t v = px[y * SZ + x];
-                    double a = (v >> 24) / 255.0;
-                    unsigned char *p = img + ((size_t)(oy + y) * W + ox + x) * 3;
-                    p[0] = (unsigned char)(p[0] * (1 - a) + (v & 0xFF) * a);
-                    p[1] = (unsigned char)(p[1] * (1 - a) + ((v >> 8) & 0xFF) * a);
-                    p[2] = (unsigned char)(p[2] * (1 - a) + ((v >> 16) & 0xFF) * a);
-                }
+            icon_spec sp = { e->t, e->bg, e->fg, e->pct };
+            icon_render_bgra(&sp, SZ, px);
+            blend(img, W, (170 + i * 84) * scale, (r ? 136 : 26) * scale, px, SZ);
         }
-    return write_bmp(outp, img, W, H);
+    int rc = write_bmp(outp, img, W, H);
+    free(px); free(img);
+    return rc;
+}
+
+/* "hero" mode: the two states for the top of the README, 192 px badges on a 1200 x 440 panel */
+static int hero(const char *outp)
+{
+    enum { W = 1200, H = 440, SZ = 192 };
+    unsigned char *img = malloc((size_t)W * H * 3);
+    uint32_t *px = malloc((size_t)SZ * SZ * 4);
+    for (int i = 0; i < W * H * 3; i++) img[i] = 0x1c;
+    const st e[2] = { { L"1k", RGB(46,125,50), RGB(255,255,255), 87 }, { L"4k", RGB(46,125,50), RGB(255,255,255), 87 } };
+    for (int i = 0; i < 2; i++) {
+        icon_spec sp = { e[i].t, e[i].bg, e[i].fg, e[i].pct };
+        icon_render_bgra(&sp, SZ, px);
+        blend(img, W, (i ? 900 : 300) - SZ / 2, 72, px, SZ);
+    }
+    int rc = write_bmp(outp, img, W, H);
+    free(px); free(img);
+    return rc;
 }
 
 int main(int argc, char **argv)
 {
     const char *outp = argc > 1 ? argv[1] : "iconpreview.bmp";
-    if (argc > 2 && !strcmp(argv[2], "readme")) return readme(outp);
+    if (argc > 2 && !strcmp(argv[2], "readme")) return readme(outp, argc > 3 ? atoi(argv[3]) : 1);
+    if (argc > 2 && !strcmp(argv[2], "hero")) return hero(outp);
     int W = COLS * CELL + 16, H = 2 * ROWS * CELL + 32;
     unsigned char *img = malloc((size_t)W * H * 3);
     uint32_t px[32 * 32];
