@@ -66,7 +66,9 @@ Add games, folders or exclusions in the ini; `razerctl -v games` shows why a pro
 
 1. Download `razer-tray.exe` and `razerctl.exe` from [Releases](../../releases) and check them against
    `SHA256SUMS`, or build them yourself with `./build.sh` (mingw-w64; Windows/MSYS2 notes in the script).
-   The exes are not code-signed, so SmartScreen may ask: *More info → Run anyway*.
+   The exes are not code-signed, so SmartScreen may ask: *More info → Run anyway*. Releases carry
+   build provenance instead: `gh attestation verify razer-tray.exe --repo kaiulb/razer-tray` checks
+   that the exe was built by this repository's release workflow, and from which commit.
 2. Put both in a folder, e.g. `C:\Program Files\RazerTray\`, and run `razer-tray.exe --autostart` once.
    It starts and adds itself to autostart (menu: *Start with Windows*).
 3. Close Razer Synapse. While Synapse runs, razer-tray only shows status and changes nothing.
