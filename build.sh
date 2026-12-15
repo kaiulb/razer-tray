@@ -9,7 +9,7 @@ CC=${CC:-x86_64-w64-mingw32-gcc}
 WINDRES=${WINDRES:-x86_64-w64-mingw32-windres}
 CFLAGS="-O2 -Wall -Wextra -static -s"
 LIBS="-lhid -lsetupapi -lcfgmgr32"
-CORE="src/razer.c src/games.c src/nvdrs.c"
+CORE="src/razer.c src/razer_proto.c src/games.c src/gamelist.c src/nvdrs.c"
 mkdir -p bin/tools
 
 $WINDRES -I res res/razer-tray.rc -O coff -o bin/razer-tray.res

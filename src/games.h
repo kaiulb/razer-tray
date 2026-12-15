@@ -4,6 +4,7 @@
  * cache (no NVAPI). Changed: read DRS, log only the delta (added/removed exe names), rewrite the cache.
  * games_scan(): find a running game: exe in the DRS list or in a game library folder (Steam, Epic, GOG,
  * Xbox, EA, Ubisoft, Riot + ini paths) or in games_add; not denied, not under %WINDIR%, visible window.
+ * Name lists and folder rules: gamelist.c.
  */
 #pragma once
 #include <windows.h>

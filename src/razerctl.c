@@ -1,4 +1,5 @@
 /* razerctl - console tool for razer-tray: list/probe devices, test commands, script settings. */
+#include <windows.h>
 #include "razer.h"
 #include "games.h"
 #include "version.h"
