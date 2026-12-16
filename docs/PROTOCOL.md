@@ -2,7 +2,8 @@
 
 Command bytes and names come from the device command tables of **Razer Synapse 4.0.896** (Windows,
 December 2026) for the Viper V3 Pro and the Huntsman V2 TKL. Verified against the real devices with
-`razerctl`.
+`razerctl`. The report format and many of these commands are also documented by
+[OpenRazer](https://github.com/openrazer/openrazer), the open-source Linux driver.
 
 Synapse product ids are the decimal USB PIDs: `192` = `1532:00C0` Viper V3 Pro wired,
 `193` = `1532:00C1` Viper V3 Pro via HyperSpeed dongle, `619` = `1532:026B` Huntsman V2 TKL.
@@ -21,6 +22,9 @@ sequenceDiagram
 ```
 
 - Feature report, report id 0, 90-byte payload → 91-byte buffer.
+- One transaction at a time: a second process polling the same device can read back the other's
+  response. razer-tray and razerctl share the named mutex `Global\RazerTray.HID` (current user only,
+  3 s wait) around send + read back.
 - Control collection = the HID collection with `FeatureReportByteLength == 91`:
   Viper V3 Pro on `MI_00` (mouse collection), Huntsman V2 TKL on `MI_03` (consumer control).
   Keyboard and mouse collections are held exclusively by Windows; open them with access `0`,

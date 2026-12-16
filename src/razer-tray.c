@@ -3,7 +3,8 @@
  *   - tray icon: main mouse battery (colour + bar) and live polling rate (text)
  *   - keyboards: static white; mice: lighting off (both stored on the device)
  *   - polling rates per device kind: desktop rate (stored) and in-game rate (live slot where supported)
- *   - game detection from the NVIDIA driver profile list (delta-synced at start) and game folders
+ *   - game detection from the NVIDIA driver profile list (delta-synced at start) and game folders;
+ *     optionally only while the game window is in front (foreground events switch at once)
  * Device I/O runs on a worker thread; the UI thread draws, scans processes and handles the menu.
  * Settings: %APPDATA%\RazerTray\razer-tray.ini, log: razer-tray.log, game cache: nvidia-games.txt
  */
@@ -29,7 +30,7 @@ enum { TIMER_POLL = 1, TIMER_APPLY = 2, TIMER_GAMES = 3, TIMER_PROMOTE = 4 };
 enum {
     ID_M_DESK = 100, ID_M_GAME = 120, ID_K_DESK = 140, ID_K_GAME = 160,
     ID_WHITE = 300, ID_BOOST, ID_REFRESH, ID_AUTOSTART, ID_SETTINGS, ID_EXIT,
-    ID_IT_BATT, ID_IT_MOUSE, ID_IT_KBD, ID_MOUSE_OFF
+    ID_IT_BATT, ID_IT_MOUSE, ID_IT_KBD, ID_MOUSE_OFF, ID_FG_ONLY
 };
 enum { ICON_TEXT_BATTERY = 0, ICON_TEXT_MOUSE = 1, ICON_TEXT_KBD = 2 };
 enum { JOB_REFRESH = 1, JOB_APPLY = 2, JOB_QUIT = 4 };
@@ -42,6 +43,7 @@ static struct {
     volatile LONG mouse_game_hz, kbd_game_hz;  /* in-game rates (live slot where supported) */
     volatile LONG boost, white, bright_pct, mouse_off;
     int interval_s, low_pct, scan_s;
+    int fg_only;                               /* in-game rates only while the game window is in front */
     int icon_text;                             /* icon text: 1 mouse rate, 2 keyboard rate, 0 battery % */
     int icon_bar;                              /* battery level bar under the text */
     WCHAR games_add[1024], games_ignore[1024], games_paths[1024];
@@ -120,6 +122,7 @@ static void cfg_load(void)
     cfg.mouse_game_hz = ini_int(L"mouse_game_hz", 4000);
     cfg.kbd_game_hz   = ini_int(L"keyboard_game_hz", 4000);
     cfg.boost         = ini_int(L"game_boost", 0);
+    cfg.fg_only       = ini_int(L"boost_foreground_only", 0);
     cfg.white         = ini_int(L"keyboard_static_white", 0);
     cfg.bright_pct    = ini_int(L"keyboard_brightness", 100);
     cfg.mouse_off     = ini_int(L"mouse_lighting_off", 0);
@@ -143,6 +146,7 @@ static void cfg_save(void)
     ini_put(L"mouse_game_hz", cfg.mouse_game_hz);
     ini_put(L"keyboard_game_hz", cfg.kbd_game_hz);
     ini_put(L"game_boost", cfg.boost);
+    ini_put(L"boost_foreground_only", cfg.fg_only);
     ini_put(L"keyboard_static_white", cfg.white);
     ini_put(L"keyboard_brightness", cfg.bright_pct);
     ini_put(L"mouse_lighting_off", cfg.mouse_off);
@@ -293,6 +297,7 @@ static DWORD WINAPI worker(LPVOID unused)
             if (!setup[i]) setup[i] = setup_device(d, &s);
             if (d->caps.poll) v->hz = sync_live(d, &s);
         }
+        rz_close();                                  /* no device handles held between cycles */
 
         /* main mouse: first one with a battery (awake preferred), else first mouse; main keyboard: first */
         for (int i = 0; i < n; i++) {
@@ -358,23 +363,32 @@ static void synapse_tick(void)
     }
 }
 
-static void game_tick(void)
+/* immediate: called on a foreground switch, no second scan needed */
+static void game_tick(int immediate)
 {
     static int hits, misses;
     char name[128] = "";
     const char *why = "";
-    int found = games_scan_ex(name, sizeof name, &why, 0);
+    int found = games_scan_ex(name, sizeof name, &why, cfg.fg_only ? GS_FOREGROUND : 0);
     if (found) { hits++; misses = 0; } else { misses++; hits = 0; }
-    if (!g_game_active && hits >= 2) {           /* two scans in a row: ignore short-lived processes */
+    int need = immediate ? 1 : 2;                /* two scans in a row: ignore short-lived processes */
+    if (!g_game_active && hits >= need) {
         snprintf(g_game, sizeof g_game, "%s", name);
         InterlockedExchange(&g_game_active, 1);
-        tlog("game started: %s (%s)", g_game, why);
+        tlog("game %s: %s (%s)", cfg.fg_only ? "in front" : "started", g_game, why);
         queue(JOB_REFRESH);
-    } else if (g_game_active && misses >= 2) {
-        tlog("game stopped: %s", g_game);
+    } else if (g_game_active && misses >= need) {
+        tlog("game %s: %s", cfg.fg_only ? "no longer in front" : "stopped", g_game);
         InterlockedExchange(&g_game_active, 0);
         queue(JOB_REFRESH);
     }
+}
+
+/* EVENT_SYSTEM_FOREGROUND, delivered on the UI thread: Alt+Tab switches the rates at once */
+static void CALLBACK on_foreground(HWINEVENTHOOK hook, DWORD ev, HWND w, LONG obj, LONG child, DWORD tid, DWORD ms)
+{
+    (void)hook; (void)ev; (void)w; (void)obj; (void)child; (void)tid; (void)ms;
+    if (cfg.fg_only) game_tick(1);
 }
 
 /* ---------------------------------------------------------------- icon */
@@ -569,7 +583,7 @@ static void show_menu(void)
     }
     if (g_synapse) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Razer Synapse is running \x2192 settings paused");
     if (g_game_active) swprintf(b, 160, L"Game: %hs \x2192 %ls", g_game, cfg.boost ? L"in-game rates" : L"boost off");
-    else               swprintf(b, 160, L"No game running \x2192 desktop rates");
+    else               swprintf(b, 160, L"No game %ls \x2192 desktop rates", cfg.fg_only ? L"in front" : L"running");
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, b);
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
 
@@ -585,6 +599,8 @@ static void show_menu(void)
     swprintf(b, 160, L"Keyboard in-game rate (%ld Hz)", cfg.kbd_game_hz);
     AppendMenuW(m, MF_POPUP | kf, (UINT_PTR)rate_menu(ID_K_GAME, cfg.kbd_game_hz, s.kbd_rates), b);
     AppendMenuW(m, MF_STRING | (cfg.boost ? MF_CHECKED : 0), ID_BOOST, L"Switch to in-game rates when a game runs");
+    AppendMenuW(m, MF_STRING | (cfg.fg_only ? MF_CHECKED : 0) | (cfg.boost ? 0 : MF_GRAYED), ID_FG_ONLY,
+                L"Only while the game window is in front");
     AppendMenuW(m, MF_STRING | (cfg.white ? MF_CHECKED : 0), ID_WHITE, L"Keyboard static white");
     AppendMenuW(m, MF_STRING | (cfg.mouse_off ? MF_CHECKED : 0), ID_MOUSE_OFF, L"Mouse lighting off");
     HMENU ri = CreatePopupMenu();
@@ -627,6 +643,7 @@ static void on_command(int id)
     }
     switch (id) {
     case ID_BOOST:     cfg.boost = !cfg.boost; cfg_save(); tlog("menu: in-game switching %s", cfg.boost ? "on" : "off"); queue(JOB_REFRESH); break;
+    case ID_FG_ONLY:   cfg.fg_only = !cfg.fg_only; cfg_save(); tlog("menu: foreground only %s", cfg.fg_only ? "on" : "off"); break;
     case ID_WHITE:     cfg.white = !cfg.white; cfg_save(); queue(JOB_APPLY); break;
     case ID_MOUSE_OFF: cfg.mouse_off = !cfg.mouse_off; cfg_save(); queue(JOB_APPLY); break;
     case ID_REFRESH:   cfg_load(); games_reload(); queue(JOB_APPLY); break;
@@ -691,6 +708,7 @@ static void restore_desktop_rates(void)
         if (rz_ensure_poll(&devs[i], RZ_POLL_LIVE, (int)desk, &changed, &applied) == RZ_OK && changed)
             tlog("%s: live polling restored to %d Hz", devs[i].name, applied);
     }
+    rz_close();
 }
 
 /* ---------------------------------------------------------------- window */
@@ -715,14 +733,14 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_TIMER:
         if (wp == TIMER_APPLY) { KillTimer(h, TIMER_APPLY); queue(JOB_APPLY); }
-        else if (wp == TIMER_GAMES) { synapse_tick(); game_tick(); }
+        else if (wp == TIMER_GAMES) { synapse_tick(); game_tick(0); }
         else if (wp == TIMER_PROMOTE) { KillTimer(h, TIMER_PROMOTE); promote_icons(); }
         else queue(JOB_REFRESH);
         return 0;
     case WM_DEVICECHANGE:
         if (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) {
             DEV_BROADCAST_DEVICEINTERFACE_W *b = (DEV_BROADCAST_DEVICEINTERFACE_W *)lp;
-            if (b && b->dbcc_devicetype == DBT_DEVTYP_DEVICEINTERFACE && wcsstr(b->dbcc_name, L"1532"))
+            if (b && b->dbcc_devicetype == DBT_DEVTYP_DEVICEINTERFACE && rz_path_pid(b->dbcc_name) >= 0)
                 SetTimer(h, TIMER_APPLY, 1500, NULL);   /* debounce the burst of interfaces */
         }
         return TRUE;
@@ -769,6 +787,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     static const GUID hid = { 0x4D1E55B2, 0xF16F, 0x11CF, { 0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30 } };
     DEV_BROADCAST_DEVICEINTERFACE_W filt = { .dbcc_size = sizeof filt, .dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE, .dbcc_classguid = hid };
     HDEVNOTIFY dn = RegisterDeviceNotificationW(g_hwnd, &filt, DEVICE_NOTIFY_WINDOW_HANDLE);
+    HWINEVENTHOOK fg_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL, on_foreground,
+                                            0, 0, WINEVENT_OUTOFCONTEXT);
 
     g_nid.cbSize = sizeof g_nid;
     g_nid.hWnd = g_hwnd;
@@ -780,7 +800,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     InterlockedExchange(&g_synapse, synapse_running());
     if (g_synapse) tlog("Razer Synapse is running: device settings paused");
     g_thread = CreateThread(NULL, 0, worker, NULL, 0, NULL);
-    game_tick();                                 /* a game already running at start counts after 2 scans */
+    game_tick(0);                                /* a game already running at start counts after 2 scans */
     queue(JOB_APPLY);
     SetTimer(g_hwnd, TIMER_POLL, (UINT)cfg.interval_s * 1000, NULL);
     SetTimer(g_hwnd, TIMER_GAMES, (UINT)cfg.scan_s * 1000, NULL);
@@ -795,6 +815,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     WaitForSingleObject(g_thread, 5000);
     if (g_game_active && cfg.boost) restore_desktop_rates();
     if (dn) UnregisterDeviceNotification(dn);
+    if (fg_hook) UnhookWinEvent(fg_hook);
     if (g_nid.hIcon) DestroyIcon(g_nid.hIcon);
     tlog("exit");
     ReleaseMutex(mutex);

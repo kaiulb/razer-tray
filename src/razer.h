@@ -3,14 +3,17 @@
  * Devices are found automatically: every VID 1532 USB device with a 91-byte HID feature report is
  * grouped by its physical USB device, classified (mouse / keyboard / other) from its HID collections,
  * and probed at runtime for battery, polling-rate command and lighting zones.
+ * razer.c: discovery and HID transport (Windows). razer_proto.c: reports and commands, portable C that
+ * only talks through rz_cmd_ex (unit-tested on any host, tests/unit.c).
  * Protocol notes: docs/PROTOCOL.md.
  */
 #pragma once
-#include <windows.h>
 #include <stdint.h>
+#include <wchar.h>
 
 #define RZ_VID 0x1532
 #define RZ_MAX_DEV 8
+#define RZ_REPORT_LEN 91   /* report id 0 + 90-byte Razer report */
 
 typedef enum { RZ_OTHER = 0, RZ_MOUSE = 1, RZ_KEYBOARD = 2 } rz_kind;
 
@@ -53,10 +56,20 @@ int rz_find(rz_dev *out, int max);            /* all controllable devices, mice 
 const char *rz_kind_name(rz_kind k);
 const char *rz_strerr(int rc);
 
+int rz_path_pid(const wchar_t *path);         /* USB PID from a "VID_1532&PID_xxxx" path (any case), -1 if not Razer */
+
+/* One transaction: send, wait, read back. Serialized across threads and processes (razer-tray and
+ * razerctl share the named mutex Global\RazerTray.HID). Device handles stay open until rz_close(). */
 int rz_cmd(const rz_dev *d, uint8_t size, uint8_t cls, uint8_t id,
            const uint8_t *args, int nargs, uint8_t *resp /* 80 bytes or NULL */);
 int rz_cmd_ex(const rz_dev *d, uint8_t size, uint8_t cls, uint8_t id,
               const uint8_t *args, int nargs, uint8_t *resp, int *resp_size);
+void rz_close(void);                           /* close the device handles rz_cmd_ex keeps open */
+
+/* request report: tid, size, class, id, args and checksum (byte 89 = XOR of bytes 3..88) */
+void rz_report(uint8_t req[RZ_REPORT_LEN], uint8_t tid, uint8_t size, uint8_t cls, uint8_t id,
+               const uint8_t *args, int nargs);
+uint8_t rz_crc(const uint8_t req[RZ_REPORT_LEN]);
 
 /* Fill d->caps. Returns RZ_OK, or RZ_ST_TIMEOUT when a wireless device is asleep (probe again later). */
 int rz_probe(rz_dev *d);

@@ -60,13 +60,17 @@ stateDiagram-v2
 A process counts as a game when its exe is in NVIDIA's list **or** it runs from a game library
 folder (indie games NVIDIA has no profile for), it runs in your session outside `C:\Windows`, owns a
 visible window and is not on the built-in deny list (browsers, launchers, overlay helpers).
+A minimized game still counts; with *Only while the game window is in front* (`boost_foreground_only=1`)
+the rates follow the foreground window instead and switch the moment you Alt+Tab.
 Add games, folders or exclusions in the ini; `razerctl -v games` shows why a process does or doesn't count.
 
 ## Install
 
 1. Download `razer-tray.exe` and `razerctl.exe` from [Releases](../../releases) and check them against
    `SHA256SUMS`, or build them yourself with `./build.sh` (mingw-w64; Windows/MSYS2 notes in the script).
-   The exes are not code-signed, so SmartScreen may ask: *More info → Run anyway*.
+   The exes are not code-signed, so SmartScreen may ask: *More info → Run anyway*. Releases carry
+   build provenance instead: `gh attestation verify razer-tray.exe --repo kaiulb/razer-tray` checks
+   that the exe was built by this repository's release workflow, and from which commit.
 2. Put both in a folder, e.g. `C:\Program Files\RazerTray\`, and run `razer-tray.exe --autostart` once.
    It starts and adds itself to autostart (menu: *Start with Windows*).
 3. Close Razer Synapse. While Synapse runs, razer-tray only shows status and changes nothing.
@@ -86,14 +90,15 @@ Everything else lives in `%APPDATA%\RazerTray\razer-tray.ini` ([example](razer-t
 
 ```ini
 [settings]
-mouse_hz=1000          ; desktop
-mouse_game_hz=4000     ; in game
+mouse_hz=1000           ; desktop
+mouse_game_hz=4000      ; in game
 keyboard_hz=1000
 keyboard_game_hz=8000
-game_boost=1           ; switch to the in-game rates while a game runs
+game_boost=1            ; switch to the in-game rates while a game runs
+boost_foreground_only=1 ; only while the game window is in front
 keyboard_static_white=1
 mouse_lighting_off=1
-icon_text=1            ; 1 mouse rate, 2 keyboard rate, 0 battery %
+icon_text=1             ; 1 mouse rate, 2 keyboard rate, 0 battery %
 [games]
 add=mygame.exe
 ignore=someapp.exe
