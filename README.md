@@ -67,8 +67,7 @@ Add games, folders or exclusions in the ini; `razerctl -v games` shows why a pro
 ## Install
 
 1. Download `razer-tray.exe` and `razerctl.exe` from [Releases](../../releases) and check them against
-   `SHA256SUMS`, or build them yourself with `./build.sh` (mingw-w64; Windows/MSYS2 notes in the script;
-   `tests/run.sh` runs the unit tests).
+   `SHA256SUMS`, or build them yourself (see [Build & release](#build--release)).
    The exes are not code-signed, so SmartScreen may ask: *More info → Run anyway*. Releases after
    0.2.0 carry build provenance instead: `gh attestation verify razer-tray.exe --repo kaiulb/razer-tray` checks
    that the exe was built by this repository's release workflow, and from which commit.
@@ -152,6 +151,13 @@ device protocols are not supported. Protocol details: [docs/PROTOCOL.md](docs/PR
 
 Not included: Snap Tap. The Huntsman V2 TKL has no firmware support; Synapse emulated it through
 its drivers. Options are in [docs/PROTOCOL.md](docs/PROTOCOL.md#snap-tap-not-implemented).
+
+## Build & release
+
+`./build.sh` cross-compiles both exes with mingw-w64 in a few seconds (Windows/MSYS2 notes in the
+script); `tests/run.sh` runs the unit tests with the host compiler. CI builds every push and pull
+request. Bumping the version in `src/version.h` on `main` publishes release `v<version>` with both
+exes, `SHA256SUMS` and build provenance.
 
 ## Safety & privacy
 
