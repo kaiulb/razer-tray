@@ -108,6 +108,10 @@ names like `launcher.exe`), hence razer-tray's extra rules: deny list, same sess
 process outside `%WINDIR%`, visible top-level window. Indie games often have no NVIDIA profile, so
 programs in game library folders (`\steamapps\common\`, Epic, GOG, Xbox, EA, Ubisoft, Riot) count too.
 
+With `boost_foreground_only=1` only the process that owns the foreground window (`GetForegroundWindow`)
+can count, and a `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` callback re-checks on every foreground
+change, so Alt+Tab switches the rates at once instead of after the next two scans.
+
 ## Snap Tap (not implemented)
 
 The Huntsman V2 TKL (firmware v1.0) has no Snap Tap (SOCD, last key wins, e.g. A+D) in its firmware:

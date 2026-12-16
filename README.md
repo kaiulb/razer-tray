@@ -2,7 +2,7 @@
 
 # razer-tray
 
-**Everything I used from Razer Synapse, in one ~110 KB Windows tray app.**<br>
+**Everything I used from Razer Synapse, in one ~120 KB Windows tray app.**<br>
 Mouse battery · polling rate per app · static keyboard lighting · no services, no drivers, no cloud.
 
 <img src="docs/img/tray.svg" width="600" alt="The razer-tray icon enlarged: 1k at the desktop, 4k in a game; colour and bar show the mouse battery">
@@ -15,7 +15,7 @@ Mouse battery · polling rate per app · static keyboard lighting · no services
 |---|---|---|
 | Processes | 13 (Electron + services) | 1 |
 | RAM | ~800 MB | ~7 MB (mostly the NVIDIA game list) |
-| Disk | ~1.8 GB incl. caches | ~200 KB (tray + CLI) |
+| Disk | ~1.8 GB incl. caches | ~215 KB (tray + CLI) |
 | Services / kernel drivers | 2 / 3 | none |
 | Network | Razer cloud, account | none |
 | In-game polling | rewrites flash on every game start | volatile live slot, no flash wear |
@@ -53,8 +53,8 @@ stateDiagram-v2
     Desktop: Desktop · stored rate (1k)
     Game: Game · live rate (4k / 8k)
     [*] --> Desktop
-    Desktop --> Game: game window seen in 2 scans
-    Game --> Desktop: game gone for 2 scans / tray exits
+    Desktop --> Game: game seen in 2 scans · front-only: game window in front
+    Game --> Desktop: game gone for 2 scans · front-only: other window in front · tray exits
 ```
 
 A process counts as a game when its exe is in NVIDIA's list **or** it runs from a game library
@@ -67,9 +67,10 @@ Add games, folders or exclusions in the ini; `razerctl -v games` shows why a pro
 ## Install
 
 1. Download `razer-tray.exe` and `razerctl.exe` from [Releases](../../releases) and check them against
-   `SHA256SUMS`, or build them yourself with `./build.sh` (mingw-w64; Windows/MSYS2 notes in the script).
-   The exes are not code-signed, so SmartScreen may ask: *More info → Run anyway*. Releases carry
-   build provenance instead: `gh attestation verify razer-tray.exe --repo kaiulb/razer-tray` checks
+   `SHA256SUMS`, or build them yourself with `./build.sh` (mingw-w64; Windows/MSYS2 notes in the script;
+   `tests/run.sh` runs the unit tests).
+   The exes are not code-signed, so SmartScreen may ask: *More info → Run anyway*. Releases after
+   0.2.0 carry build provenance instead: `gh attestation verify razer-tray.exe --repo kaiulb/razer-tray` checks
    that the exe was built by this repository's release workflow, and from which commit.
 2. Put both in a folder, e.g. `C:\Program Files\RazerTray\`, and run `razer-tray.exe --autostart` once.
    It starts and adds itself to autostart (menu: *Start with Windows*).
@@ -117,6 +118,10 @@ razerctl off mouse                 lighting off on every zone
 razerctl -v games                  running game + why each candidate does (not) count
 razerctl raw "#0" 02 07 80 00      any command, hex (devices: mouse, keyboard, USB product id, #index)
 ```
+
+`razerctl status` shows the rate set on the device. To measure what the mouse really sends, run a
+mouse-rate tester in the foreground: Windows 11 limits raw mouse input to background apps to about
+125 reports/s, so a tester in the background reads ~125 at any rate.
 
 ## Devices
 
