@@ -18,14 +18,19 @@ mkdir -p bin/tools
 $WINDRES -I res res/razer-tray.rc -O coff -o bin/razer-tray.res
 $WINDRES -I res res/razerctl.rc -O coff -o bin/razerctl.res
 
-$CC $CFLAGS -municode -mwindows -o bin/razer-tray.exe \
+# the six programs are independent: build them in parallel, fail if any fails
+pids=""
+bg() { "$@" & pids="$pids $!"; }
+bg $CC $CFLAGS -municode -mwindows -o bin/razer-tray.exe \
     src/razer-tray.c src/icon.c $CORE bin/razer-tray.res $LIBS -lgdi32 -lshell32 -luser32 -ladvapi32
-$CC $CFLAGS -o bin/razerctl.exe src/razerctl.c $CORE bin/razerctl.res $LIBS
-
-$CC $CFLAGS -o bin/tools/nvdrs-dump.exe tools/nvdrs-dump.c src/nvdrs.c
-$CC $CFLAGS -Wno-pedantic -o bin/tools/nvdrs-settings.exe tools/nvdrs-settings.c
-$CC $CFLAGS -municode -mwindows -o bin/tools/fakegame.exe tools/fakegame.c
-$CC $CFLAGS -o bin/tools/iconpreview.exe tools/iconpreview.c src/icon.c -lgdi32
+bg $CC $CFLAGS -o bin/razerctl.exe src/razerctl.c $CORE bin/razerctl.res $LIBS
+bg $CC $CFLAGS -o bin/tools/nvdrs-dump.exe tools/nvdrs-dump.c src/nvdrs.c
+bg $CC $CFLAGS -Wno-pedantic -o bin/tools/nvdrs-settings.exe tools/nvdrs-settings.c
+bg $CC $CFLAGS -municode -mwindows -o bin/tools/fakegame.exe tools/fakegame.c
+bg $CC $CFLAGS -o bin/tools/iconpreview.exe tools/iconpreview.c src/icon.c -lgdi32
+fail=0
+for p in $pids; do wait "$p" || fail=1; done
+[ "$fail" = 0 ] || { echo "build failed" >&2; exit 1; }
 
 rm -f bin/*.res
 ls -la bin/*.exe
