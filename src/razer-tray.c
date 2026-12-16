@@ -26,7 +26,8 @@
 #define WM_TRAY     (WM_APP + 1)
 #define WM_DONE     (WM_APP + 2)
 
-enum { TIMER_POLL = 1, TIMER_APPLY = 2, TIMER_GAMES = 3, TIMER_PROMOTE = 4 };
+enum { TIMER_POLL = 1, TIMER_APPLY = 2, TIMER_GAMES = 3, TIMER_PROMOTE = 4, TIMER_RETRY = 5 };
+enum { RETRY_MS = 5000 };   /* re-check a sleeping or unread battery mouse this often */
 enum {
     ID_M_DESK = 100, ID_M_GAME = 120, ID_K_DESK = 140, ID_K_GAME = 160,
     ID_WHITE = 300, ID_BOOST, ID_REFRESH, ID_AUTOSTART, ID_SETTINGS, ID_EXIT,
@@ -684,6 +685,18 @@ static void on_done(void)
         last_msg[0] = 0;
     }
     const dev_view *m = main_mouse(&s);
+    /* a sleeping mouse wakes without any event: re-check it every few seconds, not only every
+     * battery_interval_s, so the icon gets its colour back right after the mouse (or the PC) wakes */
+    static int was_asleep = -1;
+    if (m && m->asleep != was_asleep) {
+        if (was_asleep >= 0) {
+            if (m->asleep) tlog("%s: asleep (the receiver cannot reach it)", m->name);
+            else           tlog("%s: awake, battery %d %%", m->name, m->batt);
+        }
+        was_asleep = m->asleep;
+    }
+    if (m && (m->asleep || (m->has_batt && m->batt < 0))) SetTimer(g_hwnd, TIMER_RETRY, RETRY_MS, NULL);
+    else KillTimer(g_hwnd, TIMER_RETRY);
     if (m && m->has_batt && m->batt >= 0 && !m->asleep) {
         if (!m->charging && m->batt <= cfg.low_pct && !g_low_warned) {
             WCHAR t[96];
@@ -735,6 +748,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == TIMER_APPLY) { KillTimer(h, TIMER_APPLY); queue(JOB_APPLY); }
         else if (wp == TIMER_GAMES) { synapse_tick(); game_tick(0); }
         else if (wp == TIMER_PROMOTE) { KillTimer(h, TIMER_PROMOTE); promote_icons(); }
+        else if (wp == TIMER_RETRY) { KillTimer(h, TIMER_RETRY); queue(JOB_REFRESH); }
         else queue(JOB_REFRESH);
         return 0;
     case WM_DEVICECHANGE:

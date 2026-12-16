@@ -29,7 +29,7 @@ Mouse battery · polling rate per app · static keyboard lighting · no services
 - **Game detection** from the NVIDIA driver's profile list plus game library folders (Steam, Epic, GOG, Xbox, EA, Ubisoft, Riot): no game service, no process logging.
 - **Works with other Razer mice and keyboards**: devices are detected and probed automatically (see [Devices](#devices)).
 - **Static white keyboards, mice with lighting off**, stored on the devices.
-- Re-applies settings after replug and resume, re-creates its icons when Explorer restarts. Plain ini file.
+- Re-applies settings after replug and resume, picks up a waking mouse within seconds, re-creates its icons when Explorer restarts. Plain ini file.
 
 ## How it works
 
