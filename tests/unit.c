@@ -21,6 +21,8 @@ static struct {
     int max_hz, asleep;
     uint8_t live, stored, legacy;       /* rate codes */
     int set_calls, set_ok;
+    uint8_t fx[32][9], bright[32];      /* Chroma zones: last Set Chroma Effect arguments, brightness */
+    int fx_sets, bright_sets;
 } sim;
 
 static int code_hz(uint8_t code) { return code ? 8000 / code : 0; }   /* 01 = 8000 ... 40 = 125 */
@@ -29,8 +31,18 @@ int rz_cmd_ex(const rz_dev *d, uint8_t size, uint8_t cls, uint8_t id,
               const uint8_t *args, int nargs, uint8_t *resp, int *resp_size)
 {
     uint8_t r[80] = {0};
-    (void)nargs;
     if (sim.asleep) return RZ_ST_TIMEOUT;
+    if (cls == 0x0F && nargs >= 2 && args[1] < 32) {          /* Chroma effect and brightness per zone */
+        int z = args[1];
+        if (id == 0x82) { memcpy(r, sim.fx[z], 9); r[0] = args[0]; r[1] = args[1]; }
+        else if (id == 0x84) { r[0] = args[0]; r[1] = args[1]; r[2] = sim.bright[z]; }
+        else if (id == 0x02) { memset(sim.fx[z], 0, 9); memcpy(sim.fx[z], args, nargs > 9 ? 9 : (size_t)nargs); sim.fx_sets++; }
+        else if (id == 0x04) { sim.bright[z] = args[2]; sim.bright_sets++; }
+        else return RZ_ST_UNSUPPORTED;
+        if (resp) memcpy(resp, r, sizeof r);
+        if (resp_size) *resp_size = size;
+        return RZ_OK;
+    }
     if (cls != 0x00) return RZ_ST_UNSUPPORTED;
     int hs = d->caps.poll == RZ_POLL_HS;
     if (hs && id == 0xC0) {                                   /* Get USB High Speed Polling Period */
@@ -176,6 +188,49 @@ static void test_ensure_poll(void)
     EQ(rz_ensure_poll(&none, RZ_POLL_LIVE, 1000, &changed, &applied), RZ_ST_UNSUPPORTED);
 }
 
+/* ------------------------------------------------------------------ lighting */
+
+static void test_parse_rgb(void)
+{
+    EQ(rz_parse_rgb("FF0000"), 0xFF0000);
+    EQ(rz_parse_rgb("#00ff7f"), 0x00FF7F);
+    EQ(rz_parse_rgb(" 000000 "), 0);
+    EQ(rz_parse_rgb("0000FF   ; blue"), 0x0000FF);
+    EQ(rz_parse_rgb(""), -1);
+    EQ(rz_parse_rgb("FF00"), -1);
+    EQ(rz_parse_rgb("FF00000"), -1);
+    EQ(rz_parse_rgb("red"), -1);
+}
+
+static void test_ensure_static(void)
+{
+    rz_dev d = device(RZ_POLL_NONE);
+    int changed = -1;
+
+    memset(&sim, 0, sizeof sim);
+    d.kind = RZ_MOUSE;
+    d.caps.regions = 1u << RZ_REGION_SCROLL | 1u << RZ_REGION_LOGO;   /* Basilisk V2 */
+    EQ(rz_ensure_static(&d, 0xFF, 0x20, 0x01, 255, &changed), RZ_OK);
+    EQ(changed, 1);
+    EQ(sim.fx_sets, 2);
+    EQ(sim.bright_sets, 2);
+    EQ(sim.fx[RZ_REGION_LOGO][2], RZ_FX_STATIC);
+    EQ(sim.fx[RZ_REGION_LOGO][6], 0xFF); EQ(sim.fx[RZ_REGION_LOGO][7], 0x20); EQ(sim.fx[RZ_REGION_LOGO][8], 0x01);
+
+    EQ(rz_ensure_static(&d, 0xFF, 0x20, 0x01, 255, &changed), RZ_OK);   /* already set: no writes */
+    EQ(changed, 0);
+    EQ(sim.fx_sets, 2);
+    EQ(sim.bright_sets, 2);
+
+    memset(&sim, 0, sizeof sim);
+    d.kind = RZ_KEYBOARD;
+    d.caps.regions = 1u << RZ_REGION_ALL | 1u << RZ_REGION_BACKLIGHT;   /* BlackWidow Elite: skip "all" */
+    EQ(rz_ensure_static(&d, 0, 0, 0xFF, 128, &changed), RZ_OK);
+    EQ(sim.fx_sets, 1);
+    EQ(sim.fx[RZ_REGION_BACKLIGHT][8], 0xFF);
+    EQ(sim.bright[RZ_REGION_BACKLIGHT], 128);
+}
+
 /* ------------------------------------------------------------------ game lists */
 
 static void test_exe_key(void)
@@ -263,6 +318,8 @@ int main(void)
     test_path_pid();
     test_poll_fit();
     test_ensure_poll();
+    test_parse_rgb();
+    test_ensure_static();
     test_exe_key();
     test_csv();
     test_deny();

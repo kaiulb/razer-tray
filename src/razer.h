@@ -93,6 +93,7 @@ int rz_ensure_poll(const rz_dev *d, int slot, int hz, int *changed, int *applied
 int rz_ensure_static(const rz_dev *d, uint8_t r, uint8_t g, uint8_t b, int b255, int *changed);
 int rz_ensure_off(const rz_dev *d, int *changed);
 int rz_has_lighting(const rz_dev *d);
+int rz_parse_rgb(const char *s);              /* "RRGGBB" or "#RRGGBB" -> 0xRRGGBB, -1 if it is no colour */
 
 /* single-zone helpers (razerctl) */
 int rz_get_effect(const rz_dev *d, int region, uint8_t *effect, uint8_t rgb[3]);

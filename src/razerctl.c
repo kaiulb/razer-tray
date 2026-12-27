@@ -19,6 +19,7 @@ static void usage(void)
          "  status                            probe every device: firmware, features, polling, battery, lighting\n"
          "  poll <dev> <hz> [live]            set polling rate (stored slot unless \"live\"; legacy devices: 125/500/1000)\n"
          "  white <dev> [percent]             static white on every lighting zone, only writes what differs\n"
+         "  color <dev> <RRGGBB> [percent]    static colour on every lighting zone, hex\n"
          "  off <dev>                         lighting off on every zone\n"
          "  mode <dev> <normal|driver>        device mode (Synapse uses driver = 3)\n"
          "  raw <dev> <size> <class> <id> [args...]   hex bytes, prints the response\n"
@@ -169,6 +170,13 @@ int main(int argc, char **argv)
         if (pct > 100) pct = 100;
         rc = rz_ensure_static(d, 255, 255, 255, pct * 255 / 100, &changed);
         if (rc == RZ_OK) printf("%s: static white %d %% %s\n", d->name, pct, changed ? "set" : "already set");
+    } else if (!strcmp(cmd, "color") && ai < argc) {
+        int rgb = rz_parse_rgb(argv[ai]), pct = ai + 1 < argc ? atoi(argv[ai + 1]) : 100;
+        if (rgb < 0) { fprintf(stderr, "not a colour: %s (want RRGGBB)\n", argv[ai]); return 2; }
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        rc = rz_ensure_static(d, (uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb, pct * 255 / 100, &changed);
+        if (rc == RZ_OK) printf("%s: static %06X %d %% %s\n", d->name, (unsigned)rgb, pct, changed ? "set" : "already set");
     } else if (!strcmp(cmd, "off")) {
         rc = rz_ensure_off(d, &changed);
         if (rc == RZ_OK) printf("%s: lighting %s\n", d->name, !rz_has_lighting(d) ? "none to switch off" : changed ? "switched off" : "already off");
