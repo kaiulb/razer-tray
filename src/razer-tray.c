@@ -1,7 +1,7 @@
 /* razer-tray - tiny replacement for Razer Synapse:
  *   - every Razer device with a control interface is found automatically and probed for features
  *   - tray icon: main mouse battery (colour + bar) and live polling rate (text)
- *   - keyboards: static white; mice: lighting off (both stored on the device)
+ *   - keyboards: static white; mice: lighting off; both: a static colour (stored on the device)
  *   - polling rates per device kind: desktop rate (stored) and in-game rate (live slot where supported)
  *   - game detection from the NVIDIA driver profile list (delta-synced at start) and game folders;
  *     optionally only while the game window is in front (foreground events switch at once)
@@ -43,6 +43,7 @@ static struct {
     volatile LONG mouse_hz, kbd_hz;            /* desktop rates (stored); -1 = adopt the device's value */
     volatile LONG mouse_game_hz, kbd_game_hz;  /* in-game rates (live slot where supported) */
     volatile LONG boost, white, bright_pct, mouse_off;
+    volatile LONG kbd_rgb, mouse_rgb;          /* static colour 0xRRGGBB, -1 = leave the lighting alone */
     int interval_s, low_pct, scan_s;
     int fg_only;                               /* in-game rates only while the game window is in front */
     int icon_text;                             /* icon text: 1 mouse rate, 2 keyboard rate, 0 battery % */
@@ -116,6 +117,23 @@ static void ini_put(const WCHAR *key, int v)
     WritePrivateProfileStringW(L"settings", key, b, g_ini);
 }
 
+static LONG ini_rgb(const WCHAR *key)
+{
+    WCHAR w[64];
+    char s[64];
+    GetPrivateProfileStringW(L"settings", key, L"", w, 64, g_ini);
+    if (!w[0] || !WideCharToMultiByte(CP_UTF8, 0, w, -1, s, sizeof s, NULL, NULL)) return -1;
+    int rgb = rz_parse_rgb(s);
+    if (rgb < 0 && s[0] != ';') tlog("settings: %ls=%s is not a colour (want RRGGBB)", key, s);
+    return rgb;
+}
+static void ini_put_rgb(const WCHAR *key, LONG rgb)
+{
+    WCHAR b[16] = L"";
+    if (rgb >= 0) swprintf(b, 16, L"%06lX", (unsigned long)rgb);
+    WritePrivateProfileStringW(L"settings", key, b, g_ini);
+}
+
 static void cfg_load(void)
 {
     cfg.mouse_hz      = ini_int(L"mouse_hz", -1);
@@ -126,7 +144,9 @@ static void cfg_load(void)
     cfg.fg_only       = ini_int(L"boost_foreground_only", 0);
     cfg.white         = ini_int(L"keyboard_static_white", 0);
     cfg.bright_pct    = ini_int(L"keyboard_brightness", 100);
+    cfg.kbd_rgb       = ini_rgb(L"keyboard_color");
     cfg.mouse_off     = ini_int(L"mouse_lighting_off", 0);
+    cfg.mouse_rgb     = ini_rgb(L"mouse_color");
     cfg.interval_s    = ini_int(L"battery_interval_s", 60);
     cfg.low_pct       = ini_int(L"low_battery_pct", 15);
     cfg.scan_s        = ini_int(L"game_scan_s", 3);
@@ -150,7 +170,9 @@ static void cfg_save(void)
     ini_put(L"boost_foreground_only", cfg.fg_only);
     ini_put(L"keyboard_static_white", cfg.white);
     ini_put(L"keyboard_brightness", cfg.bright_pct);
+    ini_put_rgb(L"keyboard_color", cfg.kbd_rgb);
     ini_put(L"mouse_lighting_off", cfg.mouse_off);
+    ini_put_rgb(L"mouse_color", cfg.mouse_rgb);
     ini_put(L"battery_interval_s", cfg.interval_s);
     ini_put(L"low_battery_pct", cfg.low_pct);
     ini_put(L"game_scan_s", cfg.scan_s);
@@ -198,13 +220,16 @@ static int setup_device(const rz_dev *d, snap_t *s)
         }
     }
     if (rz_has_lighting(d)) {
+        /* the menu switches (static white, lighting off) win over the colours in the ini */
+        LONG rgb = d->kind == RZ_KEYBOARD ? (cfg.white ? 0xFFFFFF : cfg.kbd_rgb) : d->kind == RZ_MOUSE ? cfg.mouse_rgb : -1;
+        LONG pct = d->kind == RZ_KEYBOARD ? cfg.bright_pct : 100;
         rc = RZ_OK;
-        if (d->kind == RZ_KEYBOARD && cfg.white) {
-            rc = rz_ensure_static(d, 255, 255, 255, cfg.bright_pct * 255 / 100, &changed);
-            if (changed) { tlog("%s: static white %ld%% applied", d->name, cfg.bright_pct); any = 1; }
-        } else if (d->kind == RZ_MOUSE && cfg.mouse_off) {
+        if (d->kind == RZ_MOUSE && cfg.mouse_off) {
             rc = rz_ensure_off(d, &changed);
             if (changed) { tlog("%s: lighting switched off", d->name); any = 1; }
+        } else if (rgb >= 0) {
+            rc = rz_ensure_static(d, (uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb, pct * 255 / 100, &changed);
+            if (changed) { tlog("%s: static %06lX %ld%% applied", d->name, (unsigned long)rgb, pct); any = 1; }
         }
         if (rc == RZ_ST_TIMEOUT) return 0;
         if (rc != RZ_OK) set_msg(s, 1, L"%hs: lighting failed: %hs", d->name, rz_strerr(rc));

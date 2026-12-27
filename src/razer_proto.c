@@ -230,6 +230,21 @@ int rz_ensure_poll(const rz_dev *d, int slot, int hz, int *changed, int *applied
 
 int rz_has_lighting(const rz_dev *d) { return d->caps.regions || d->caps.leds; }
 
+int rz_parse_rgb(const char *s)
+{
+    int v = 0, n = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '#') s++;
+    for (; n < 6; n++, s++) {
+        int c = *s >= '0' && *s <= '9' ? *s - '0' : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10
+              : *s >= 'A' && *s <= 'F' ? *s - 'A' + 10 : -1;
+        if (c < 0) return -1;
+        v = v * 16 + c;
+    }
+    while (*s == ' ' || *s == '\t') s++;
+    return *s == 0 || *s == ';' ? v : -1;               /* an ini value may carry a comment */
+}
+
 int rz_get_effect(const rz_dev *d, int region, uint8_t *effect, uint8_t rgb[3])
 {
     uint8_t a[2] = { 1, (uint8_t)region }, r[80];

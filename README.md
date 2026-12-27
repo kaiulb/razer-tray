@@ -28,7 +28,7 @@ Mouse battery · polling rate per app · static keyboard lighting · no services
 - **Desktop and in-game rates** per device, 125–8000 Hz, switched automatically.
 - **Game detection** from the NVIDIA driver's profile list plus game library folders (Steam, Epic, GOG, Xbox, EA, Ubisoft, Riot): no game service, no process logging.
 - **Works with other Razer mice and keyboards**: devices are detected and probed automatically (see [Devices](#devices)).
-- **Static white keyboards, mice with lighting off**, stored on the devices.
+- **Static white keyboards, mice with lighting off**, or any static colour per kind, stored on the devices.
 - Re-applies settings after replug and resume, picks up a waking mouse within seconds, re-creates its icons when Explorer restarts. Plain ini file.
 
 ## How it works
@@ -83,8 +83,8 @@ still need Synapse. Run it without arguments first (dry run); `-Apply` asks for 
 
 ## Configure
 
-Out of the box razer-tray only reads: battery, polling rates and running games. Static white, mouse
-lighting off and in-game rates are opt-in. Right-click the tray icon for rates, game switching,
+Out of the box razer-tray only reads: battery, polling rates and running games. Static white, static
+colours, mouse lighting off and in-game rates are opt-in. Right-click the tray icon for rates, game switching,
 lighting and autostart.
 Everything else lives in `%APPDATA%\RazerTray\razer-tray.ini` ([example](razer-tray.example.ini)):
 
@@ -97,6 +97,9 @@ keyboard_game_hz=8000
 game_boost=1            ; switch to the in-game rates while a game runs
 boost_foreground_only=1 ; only while the game window is in front
 keyboard_static_white=1
+; or any static colour (RRGGBB); the two switches above and below win over it
+;keyboard_color=FF0000
+;mouse_color=FF0000
 mouse_lighting_off=1
 icon_text=1             ; 1 mouse rate, 2 keyboard rate, 0 battery %
 [games]
@@ -113,6 +116,7 @@ razerctl list                      detected devices: kind, USB id, control inter
 razerctl status                    probe every device: features, polling (live/stored), battery, lighting zones
 razerctl poll mouse 8000 [live]    set a rate (stored slot unless "live"; legacy devices 125/500/1000)
 razerctl white keyboard 100        static white on every zone, percent brightness
+razerctl color mouse FF0000        static colour (RRGGBB) on every zone, optional percent brightness
 razerctl off mouse                 lighting off on every zone
 razerctl -v games                  running game + why each candidate does (not) count
 razerctl raw "#0" 02 07 80 00      any command, hex (devices: mouse, keyboard, USB product id, #index)
@@ -139,14 +143,15 @@ flowchart LR
 
 | Feature | How it adapts | Tested |
 |---|---|---|
-| Polling | 8K command (125–8000 Hz, live + stored slot) or the older command (125/500/1000 Hz); unsupported rates fall back to the next lower one | 8K command |
+| Polling | 8K command (125–8000 Hz, live + stored slot) or the older command (125/500/1000 Hz); unsupported rates fall back to the next lower one | 8K command, older command (Basilisk V2) |
 | Battery | any device that answers the battery command; the icon follows the main mouse | Viper V3 Pro |
-| Lighting | Chroma zones from the device's own zone list, or older per-LED zones; keyboards static white, mice off | Chroma zones |
+| Lighting | Chroma zones from the device's own zone list, or older per-LED zones; keyboards static white, mice off, or a static colour | Chroma zones |
 | Several devices | menu lists every device with battery and rate; rates apply per kind | 1 mouse + 1 keyboard |
 
-Tested hardware: Viper V3 Pro via HyperSpeed dongle (`1532:00C1`) and Huntsman V2 TKL (`1532:026B`).
-The older polling and LED commands follow Synapse's command tables but are untested without such a
-device. `razerctl status` output from other devices helps. Headsets and products on Razer's newer
+Tested hardware: Viper V3 Pro via HyperSpeed dongle (`1532:00C1`), Huntsman V2 TKL (`1532:026B`),
+Basilisk V2 (`1532:0085`: older polling command, zones 1 and 4) and BlackWidow Elite (`1532:0228`:
+lighting only, it answers neither polling command). The older LED commands follow Synapse's command
+tables but are untested without such a device. `razerctl status` output from other devices helps. Headsets and products on Razer's newer
 device protocols are not supported. Protocol details: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 Not included: Snap Tap. The Huntsman V2 TKL has no firmware support; Synapse emulated it through
